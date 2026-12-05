@@ -1,32 +1,25 @@
 schema: spec-driven
 
-# Project context (optional)
-# Add only constraints that should guide OpenSpec artifacts and workflows.
-# Include constraints an agent cannot infer by reading the code.
-# Keep general project documentation and discoverable codebase facts out.
-# Example:
-#   context: |
-#     Designs and tasks must cover Windows, macOS, and Linux
-#     Write all artifacts in Spanish
+# Project context guides every OpenSpec artifact and workflow.
+context: |
+  Samba-Nice-WebUI is a Linux-only NiceGUI application that manages a dedicated
+  Samba include file, Samba users and groups, storage roots, and configuration
+  history. Specs describe externally observable behavior and external contracts
+  such as paths, environment variables, commands, and file formats. Do not
+  include NiceGUI styling, internal helper names, or unverified implementation
+  details. Every behavior claim must be traceable to code or tests.
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+# Per-artifact rules.
+rules:
+  proposal:
+    - State whether the change modifies code or only documentation.
+    - List the capabilities added or modified.
+  tasks:
+    - For documentation-only changes, use audit and validation tasks rather
+      than code-edit tasks.
 
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+# Advisory guidance for operations.
+operations:
+  archive:
+    guidance:
+      - Summarize which capabilities were added or modified before archiving.

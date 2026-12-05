@@ -9,7 +9,7 @@ so that shares can be granted to groups (`@groupname`) rather than individual us
 
 ### Requirement: List groups
 
-The system SHALL list every Unix group whose GID is 1000 or above, showing the group name (normalized to lowercase), GID, and member list. Groups with a GID below 1000 SHALL always be hidden, even when they contain Samba users.
+The system SHALL list every Unix group whose GID is 1000 or above, showing the group name normalized to lowercase, GID, and member list. Membership SHALL include explicit group members and Samba users whose primary GID is that group. Groups with a GID below 1000 SHALL always be hidden, even when they contain Samba users.
 
 #### Scenario: Groups exist
 
@@ -31,9 +31,14 @@ The system SHALL list every Unix group whose GID is 1000 or above, showing the g
 - **WHEN** no groups with GID 1000 or above exist
 - **THEN** an empty state with a prompt to add the first group is shown
 
+#### Scenario: Primary group members are included
+
+- **WHEN** a Samba user's primary GID matches a listed group
+- **THEN** the user appears in that group's member list even without an explicit entry
+
 ### Requirement: Create group
 
-The system SHALL create a new Unix group via `groupadd` after normalizing the group name to lowercase. It SHALL reject group names that conflict with any pre-existing Unix group.
+The system SHALL create a Unix group via `groupadd` after normalizing the name to lowercase and validating it against `[a-z_][a-z0-9_.-]*` with a maximum of 32 characters. It SHALL reject group names that conflict with any pre-existing Unix group.
 
 #### Scenario: Valid new group
 
@@ -53,12 +58,12 @@ The system SHALL create a new Unix group via `groupadd` after normalizing the gr
 
 #### Scenario: Invalid group name
 
-- **WHEN** the group name contains characters outside `[a-z0-9_.-]` or starts with a digit or hyphen
+- **WHEN** the group name contains characters outside `[a-z0-9_.-]`, starts with a digit, dot, or hyphen, or exceeds 32 characters
 - **THEN** the system rejects the request with a validation error before invoking any system command
 
 ### Requirement: Assign and remove group members
 
-The system SHALL add a Samba user to a group via `usermod -aG` and remove a user from a group via `gpasswd -d`. It SHALL only operate on users that are Samba-managed (nologin accounts created by the WebUI).
+The system SHALL add a Samba-managed user to a group via `usermod -aG`; adding SHALL require a Samba account whose Unix shell is a nologin shell. It SHALL remove a user from a group via `gpasswd -d`; removal SHALL require the group to exist and SHALL reject removing a user whose primary GID is that group.
 
 #### Scenario: Add user to group
 
@@ -73,12 +78,17 @@ The system SHALL add a Samba user to a group via `usermod -aG` and remove a user
 
 #### Scenario: Target is not a Samba-managed user
 
-- **WHEN** the administrator tries to add a non-Samba-managed system user to a group
+- **WHEN** the administrator tries to add a user without a Samba account or without a nologin shell to a group
 - **THEN** the system rejects the operation with an error
+
+#### Scenario: Primary group cannot be removed
+
+- **WHEN** the administrator tries to remove a user whose primary GID is the target group
+- **THEN** the system rejects the operation and explains that the primary group must be changed first
 
 ### Requirement: Delete group
 
-The system SHALL delete an empty Unix group via `groupdel`. It SHALL refuse to delete a group that still has members, a group referenced in any active share, or a system group.
+The system SHALL delete an empty Unix group via `groupdel`. It SHALL refuse to delete a group that still has members, including users whose primary group it is, a group referenced in any active share, or a system group.
 
 #### Scenario: Delete empty group
 
@@ -87,7 +97,7 @@ The system SHALL delete an empty Unix group via `groupdel`. It SHALL refuse to d
 
 #### Scenario: Refuse to delete non-empty group
 
-- **WHEN** the target group still has members
+- **WHEN** the target group still has explicit members or users whose primary group it is
 - **THEN** the system rejects the deletion with an error listing the member usernames
 
 #### Scenario: Refuse to delete group referenced in active shares

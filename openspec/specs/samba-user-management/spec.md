@@ -9,7 +9,7 @@ shell access, covering account creation, password management, and account lifecy
 
 ### Requirement: List Samba users
 
-The system SHALL list all Samba users known to the host (via `pdbedit -L`), showing username (normalized to lowercase), account status (enabled/disabled), and group memberships.
+The system SHALL list all Samba users known to the host by reading `pdbedit -L -v`, falling back to `pdbedit -L` when verbose output is unavailable. It SHALL show each username normalized to lowercase, account status (enabled or disabled), and group memberships, including membership through the user's primary group.
 
 #### Scenario: Users exist
 
@@ -21,9 +21,19 @@ The system SHALL list all Samba users known to the host (via `pdbedit -L`), show
 - **WHEN** no Samba users have been created
 - **THEN** the Users page shows an empty state with a prompt to add the first user
 
+#### Scenario: Verbose output is unavailable
+
+- **WHEN** `pdbedit -L -v` fails or returns no accounts
+- **THEN** the system falls back to `pdbedit -L` and lists the accounts as enabled
+
+#### Scenario: Primary group membership
+
+- **WHEN** a Samba user's primary GID matches a known group
+- **THEN** that group appears in the user's membership list even without an explicit group entry
+
 ### Requirement: Create Samba user
 
-The system SHALL create a new Samba user by (1) normalizing the username to lowercase, (2) adding a no-login Unix account (`useradd -M -s /sbin/nologin`), and (3) registering the user with Samba (`smbpasswd -a`). Passwords SHALL be passed via stdin to prevent process inspection. The system SHALL reject usernames that conflict with pre-existing Unix or Samba users.
+The system SHALL create a Samba user by normalizing the username to lowercase, validating it against `[a-z_][a-z0-9_.-]*` with a maximum of 32 characters, adding a no-login Unix account (`useradd -M -s /sbin/nologin`), and registering it with Samba (`smbpasswd -a -s`). Passwords SHALL be passed via stdin. The system SHALL reject conflicts with existing Unix or Samba accounts, and SHALL remove the new Unix account if Samba registration fails.
 
 #### Scenario: Valid new user
 
@@ -44,12 +54,22 @@ The system SHALL create a new Samba user by (1) normalizing the username to lowe
 
 #### Scenario: Username contains invalid characters
 
-- **WHEN** the submitted username contains characters outside `[a-z0-9_.-]` or starts with a digit or hyphen
+- **WHEN** the submitted username contains characters outside `[a-z0-9_.-]`, starts with a digit, dot, or hyphen, or exceeds 32 characters
 - **THEN** the system rejects the request with a validation error before invoking any system command
+
+#### Scenario: Samba registration fails
+
+- **WHEN** `smbpasswd` fails after the Unix account is created
+- **THEN** the system removes the new Unix account and reports the failure
+
+#### Scenario: Password is required
+
+- **WHEN** the administrator submits a blank password
+- **THEN** the system rejects the request before invoking any system command
 
 ### Requirement: Change Samba password
 
-The system SHALL update the Samba password for an existing user via `smbpasswd -s`, feeding the password via stdin with UTF-8 encoding. It SHALL NOT modify the Unix account password in `/etc/shadow`.
+The system SHALL update the Samba password for an existing user via `smbpasswd -s`, feeding the password via stdin with UTF-8 encoding. It SHALL NOT modify the Unix account password in `/etc/shadow`, and SHALL reload Samba after a successful change.
 
 #### Scenario: Successful password change
 
@@ -84,7 +104,7 @@ The system SHALL enable or disable a Samba user's ability to authenticate via SM
 
 ### Requirement: Delete Samba user
 
-The system SHALL remove a Samba user by (1) checking share references, (2) removing the Samba account (`smbpasswd -x`), and (3) removing the Unix account (`userdel`). It SHALL NOT delete any storage data. It SHALL refuse deletion if the user is referenced in any active share's `valid users` or `write list`.
+The system SHALL remove a Samba user by checking share references, requiring a Samba account whose Unix shell is a nologin shell, removing the Samba account (`smbpasswd -x`), and removing the Unix account (`userdel`). It SHALL NOT delete any storage data and SHALL reload Samba after success. It SHALL refuse deletion if the user is referenced in any active share's `valid users` or `write list`.
 
 #### Scenario: Delete unreferenced user
 
@@ -99,8 +119,13 @@ The system SHALL remove a Samba user by (1) checking share references, (2) remov
 
 #### Scenario: Refuse to delete non-Samba-managed user
 
-- **WHEN** the target Unix account was not created by the WebUI (e.g. `root`, `nobody`, `www-data`, or any account whose shell is not `/sbin/nologin`)
+- **WHEN** the target is a Samba account whose Unix shell is not a nologin shell (for example, an account created outside the WebUI)
 - **THEN** the system refuses deletion and reports a protection error
+
+#### Scenario: Target is not a Samba account
+
+- **WHEN** the target username is not a Samba account
+- **THEN** the system reports that the user no longer exists and changes nothing
 
 ### Requirement: Safe user operations under concurrency
 

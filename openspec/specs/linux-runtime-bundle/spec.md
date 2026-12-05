@@ -16,8 +16,8 @@ The release process SHALL publish a Linux x86_64 archive containing a portable P
 
 #### Scenario: Unsupported architecture
 
-- **WHEN** the release bundle is extracted on a non-x86_64 host
-- **THEN** the application fails with a clear architecture error instead of running with incompatible binaries
+- **WHEN** the installer runs on a non-x86_64 host
+- **THEN** it exits with an architecture error before downloading the bundle or changing the system
 
 ### Requirement: Stable runtime entrypoint
 
@@ -44,16 +44,16 @@ Every published bundle SHALL have a SHA256 checksum and a version identifier. Th
 
 ### Requirement: Read-only runtime
 
-The bundle SHALL run with its installation directory mounted read-only. Runtime writes SHALL be limited to the managed Samba directory and configured storage roots.
+The bundle SHALL start from a read-only installation directory. Bytecode caching SHALL be disabled so the application creates no `__pycache__` or cache files there. Successful runtime writes SHALL be limited to the managed Samba directory, configured storage roots, and the host identity databases used for user and group management.
 
 #### Scenario: Protect application files
 
-- **WHEN** the service runs from `/opt/samba-nice-webui` with the application directory read-only
-- **THEN** the application starts successfully and does not attempt to write bytecode, caches, or state into the installation directory
+- **WHEN** the service runs from `/opt/samba-nice-webui` with the installation directory read-only
+- **THEN** the application starts, serves the login page, and creates no new `__pycache__` or cache files in that directory
 
 ### Requirement: Supported host compatibility
 
-The bundle SHALL run on Debian 12 or newer and Ubuntu 22.04 or newer on x86_64. The bundle SHALL NOT require newer glibc symbols than those releases provide.
+The bundle SHALL run on Debian 12 or 13 and Ubuntu 22.04 or 24.04 on x86_64. The bundle SHALL NOT require newer glibc symbols than those releases provide.
 
 #### Scenario: Run on the oldest supported Ubuntu release
 
