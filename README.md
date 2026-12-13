@@ -29,6 +29,14 @@ Samba-Nice-WebUI lets you create, edit, and organize Samba shares from a clean b
 - **Change History & Undo** – A linear history with field-level diff previews and one-click undo.
 - **Zero-Downtime Reload** – Changes are applied by sending `SIGHUP` to `smbd`, so connected clients are not interrupted.
 
+## 📸 Screenshots
+
+[![Dashboard showing Samba status, active shares, and storage roots](docs/img/dashboard.png)](docs/img/dashboard.png)
+
+[![Share management page with access badges and copyable SMB addresses](docs/img/shares.png)](docs/img/shares.png)
+
+[![Configuration history with field-level diffs and one-click undo](docs/img/history.png)](docs/img/history.png)
+
 ## 🚀 Installation
 
 ### Option A: Bare-Metal (Debian 12/13 & Ubuntu 22.04/24.04, x86_64)
