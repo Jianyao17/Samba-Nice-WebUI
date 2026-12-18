@@ -1,9 +1,40 @@
+import logging
 import subprocess
 
 import pytest
 
+from src.core.deployment import DeploymentProfile, capabilities_for
 from src.core.models import ShareConfig, ValidationResult
 from src.samba.linux_backend import LinuxHostSambaBackend
+
+
+class _ForbiddenPidFile:
+    """
+    Fail fast when a config-writer backend touches the PID file.
+    """
+
+    def __getattr__(self, name: str):
+        raise AssertionError(f"PID file accessed via '{name}'")
+
+
+def _make_docker_backend(temp_workspace, backup_mgr, monkeypatch):
+    def forbidden_kill(_pid, _signal):
+        raise AssertionError("os.kill must not be called in the docker profile")
+
+    monkeypatch.setattr("src.samba.linux_backend.os.kill", forbidden_kill)
+    backend = LinuxHostSambaBackend(
+        include_conf_path=temp_workspace["include_conf_path"],
+        pid_file=temp_workspace["pid_file"],
+        backup_manager=backup_mgr,
+        capabilities=capabilities_for(DeploymentProfile.DOCKER),
+    )
+    backend.pid_file = _ForbiddenPidFile()
+    monkeypatch.setattr(
+        backend,
+        "validate_config",
+        lambda _path: ValidationResult(is_valid=True, message="Validation stubbed."),
+    )
+    return backend
 
 
 def test_backend_crud_lifecycle(linux_backend):
@@ -347,3 +378,228 @@ def test_reload_service_with_invalid_pid_returns_false(temp_workspace, backup_mg
 
     assert backend.reload_service() is False
     assert backend.last_reloaded_at is None
+
+
+def test_default_backend_uses_host_capabilities(linux_backend):
+    # 1. Existing call sites keep the host profile when capabilities are omitted
+    assert linux_backend.capabilities.profile is DeploymentProfile.HOST
+    assert linux_backend.capabilities.daemon_control is True
+    assert linux_backend.capabilities.config_writer_only is False
+
+
+def test_host_save_messages_report_applied(linux_backend):
+    # 1. Host profile success messages keep their existing wording
+    created = linux_backend.save_share(
+        ShareConfig(name="finance", path="/storage/finance")
+    )
+    updated = linux_backend.save_share(
+        ShareConfig(name="finance", path="/storage/finance", comment="Updated"),
+        original_name="finance",
+    )
+    renamed = linux_backend.save_share(
+        ShareConfig(name="finance_2026", path="/storage/finance"),
+        original_name="finance",
+    )
+
+    assert created.message == "Share 'finance' created and applied."
+    assert updated.message == "Share 'finance' updated and applied."
+    assert renamed.message == "Share 'finance' renamed to 'finance_2026' and applied."
+
+
+def test_host_reload_sends_sighup_and_records_time(
+    temp_workspace,
+    backup_mgr,
+    monkeypatch,
+):
+    # 1. Capture the signal sent to the PID from the PID file
+    fake_sighup = 111
+    received = []
+    monkeypatch.setattr(
+        "src.samba.linux_backend.signal.SIGHUP",
+        fake_sighup,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "src.samba.linux_backend.os.kill",
+        lambda pid, sig: received.append((pid, sig)),
+    )
+    backend = LinuxHostSambaBackend(
+        include_conf_path=temp_workspace["include_conf_path"],
+        pid_file=temp_workspace["pid_file"],
+        backup_manager=backup_mgr,
+    )
+
+    assert backend.reload_service() is True
+    assert received == [(int(temp_workspace["pid_file"].read_text().strip()), fake_sighup)]
+    assert backend.last_reloaded_at is not None
+
+
+def test_host_reload_permission_error_logs_host_guidance(
+    temp_workspace,
+    backup_mgr,
+    monkeypatch,
+    caplog,
+):
+    # 1. Permission failures explain host permissions without container flags
+    monkeypatch.setattr(
+        "src.samba.linux_backend.signal.SIGHUP",
+        111,
+        raising=False,
+    )
+
+    def denied(_pid, _sig):
+        raise PermissionError("operation not permitted")
+
+    monkeypatch.setattr("src.samba.linux_backend.os.kill", denied)
+    backend = LinuxHostSambaBackend(
+        include_conf_path=temp_workspace["include_conf_path"],
+        pid_file=temp_workspace["pid_file"],
+        backup_manager=backup_mgr,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="src.samba.linux_backend"):
+        assert backend.reload_service() is False
+
+    assert backend.last_reloaded_at is None
+    assert "root" in caplog.text
+    assert "container" not in caplog.text
+    assert "pid: host" not in caplog.text
+    assert "apparmor" not in caplog.text.lower()
+
+
+def test_docker_save_writes_config_without_daemon_access(
+    temp_workspace,
+    backup_mgr,
+    monkeypatch,
+):
+    backend = _make_docker_backend(temp_workspace, backup_mgr, monkeypatch)
+    include_conf = temp_workspace["include_conf_path"]
+
+    result = backend.save_share(ShareConfig(name="finance", path="/storage/finance"))
+
+    assert result.is_valid is True
+    assert result.message == "Share 'finance' created and saved for host-side reload."
+    assert "applied" not in result.message
+    assert backend.get_share("finance") is not None
+    assert backend.capabilities.config_writer_only is True
+    assert backup_mgr.list_snapshots()[0].description == "Saved share 'finance'"
+    assert not include_conf.with_name(f".tmp_{include_conf.name}").exists()
+
+
+def test_docker_save_update_and_rename_messages(
+    temp_workspace,
+    backup_mgr,
+    monkeypatch,
+):
+    backend = _make_docker_backend(temp_workspace, backup_mgr, monkeypatch)
+
+    created = backend.save_share(ShareConfig(name="finance", path="/storage/finance"))
+    updated = backend.save_share(
+        ShareConfig(name="finance", path="/storage/finance", comment="Updated"),
+        original_name="finance",
+    )
+    renamed = backend.save_share(
+        ShareConfig(name="finance_2026", path="/storage/finance"),
+        original_name="finance",
+    )
+
+    assert created.message == "Share 'finance' created and saved for host-side reload."
+    assert updated.message == "Share 'finance' updated and saved for host-side reload."
+    assert renamed.message == (
+        "Share 'finance' renamed to 'finance_2026' and saved for host-side reload."
+    )
+    assert "applied" not in updated.message
+    assert "applied" not in renamed.message
+    assert backend.get_share("finance_2026") is not None
+
+
+def test_docker_delete_writes_config_without_daemon_access(
+    temp_workspace,
+    backup_mgr,
+    monkeypatch,
+):
+    backend = _make_docker_backend(temp_workspace, backup_mgr, monkeypatch)
+    include_conf = temp_workspace["include_conf_path"]
+    assert backend.save_share(
+        ShareConfig(name="public", path="/storage/public")
+    ).is_valid
+
+    assert backend.delete_share("public") is True
+
+    assert backend.get_share("public") is None
+    assert backup_mgr.list_snapshots()[0].description == "Deleted share 'public'"
+    assert not include_conf.with_name(f".tmp_{include_conf.name}").exists()
+
+
+def test_docker_status_and_reload_skip_pid_and_signals(
+    temp_workspace,
+    backup_mgr,
+    monkeypatch,
+):
+    backend = _make_docker_backend(temp_workspace, backup_mgr, monkeypatch)
+    assert backend.save_share(
+        ShareConfig(name="public", path="/storage/public")
+    ).is_valid
+
+    status = backend.get_status()
+
+    assert status.is_running is False
+    assert status.pid is None
+    assert status.shares_count == 1
+    assert status.last_reloaded_at is None
+    assert backend.reload_service() is False
+    assert backend.last_reloaded_at is None
+
+
+def test_docker_save_validation_failure_leaves_state_unchanged(
+    temp_workspace,
+    backup_mgr,
+    monkeypatch,
+):
+    backend = _make_docker_backend(temp_workspace, backup_mgr, monkeypatch)
+    include_conf = temp_workspace["include_conf_path"]
+    assert backend.save_share(
+        ShareConfig(name="public", path="/storage/public")
+    ).is_valid
+    before_content = include_conf.read_text(encoding="utf-8")
+    snapshot_count = len(backup_mgr.list_snapshots())
+
+    monkeypatch.setattr(
+        backend,
+        "validate_config",
+        lambda _path: ValidationResult(is_valid=False, message="Error parsing parameter"),
+    )
+    result = backend.save_share(ShareConfig(name="broken", path="/storage/broken"))
+
+    assert result.is_valid is False
+    assert result.message == "Error parsing parameter"
+    assert include_conf.read_text(encoding="utf-8") == before_content
+    assert backend.get_share("broken") is None
+    assert len(backup_mgr.list_snapshots()) == snapshot_count
+    assert not include_conf.with_name(f".tmp_{include_conf.name}").exists()
+
+
+def test_docker_delete_validation_failure_leaves_state_unchanged(
+    temp_workspace,
+    backup_mgr,
+    monkeypatch,
+):
+    backend = _make_docker_backend(temp_workspace, backup_mgr, monkeypatch)
+    include_conf = temp_workspace["include_conf_path"]
+    assert backend.save_share(
+        ShareConfig(name="public", path="/storage/public")
+    ).is_valid
+    before_content = include_conf.read_text(encoding="utf-8")
+    snapshot_count = len(backup_mgr.list_snapshots())
+
+    monkeypatch.setattr(
+        backend,
+        "validate_config",
+        lambda _path: ValidationResult(is_valid=False, message="Error parsing parameter"),
+    )
+
+    assert backend.delete_share("public") is False
+    assert include_conf.read_text(encoding="utf-8") == before_content
+    assert backend.get_share("public") is not None
+    assert len(backup_mgr.list_snapshots()) == snapshot_count
+    assert not include_conf.with_name(f".tmp_{include_conf.name}").exists()

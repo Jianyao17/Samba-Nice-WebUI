@@ -2,6 +2,11 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Optional
 
+from src.core.deployment import (
+    DeploymentProfile,
+    ProfileCapabilities,
+    capabilities_for,
+)
 from src.core.models import ServerStatus, ShareConfig, ValidationResult
 
 
@@ -13,6 +18,8 @@ class SambaBackend(ABC):
     including querying service status, managing shares in configuration
     files, validating syntax via testparm, and triggering service reload.
     """
+
+    capabilities: ProfileCapabilities = capabilities_for(DeploymentProfile.HOST)
 
     @abstractmethod
     def get_status(self) -> ServerStatus:
