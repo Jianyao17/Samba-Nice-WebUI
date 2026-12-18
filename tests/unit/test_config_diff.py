@@ -102,6 +102,15 @@ def test_comment_only_file_change():
     assert diff.has_changes is True
 
 
+def test_conflicting_force_user_is_diffed_as_replaced():
+    old = "[docs]\n    path = /storage/docs\n    force user = alice\n"
+    new = _content(ShareConfig(name="docs", path="/storage/docs"))
+
+    diff = diff_contents(old, new)
+
+    assert diff.modified["docs"]["extra:force user"] == ("alice", "root")
+
+
 def test_initial_snapshot_marks_all_shares_added():
     content = _content(
         ShareConfig(name="alpha", path="/storage/alpha"),

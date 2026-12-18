@@ -35,6 +35,24 @@ def test_new_share_is_served_by_smbd(backend, samba_server, smb_client, tmp_path
     payload.write_text("hello samba")
     assert smb_client.upload("docs", payload, "hello.txt")
     assert (samba_server.storage / "docs" / "hello.txt").read_text() == "hello samba"
+    assert (samba_server.storage / "docs" / "hello.txt").stat().st_uid == 0
+    assert "force user = root" in samba_server.include_conf.read_text(encoding="utf-8")
+
+
+def test_manual_reload_applies_direct_config_change(backend, samba_server, smb_client):
+    share = make_share(samba_server.storage, "docs")
+    samba_server.include_conf.write_text(
+        f"[docs]\n"
+        f"    path = {share.path}\n"
+        f"    guest ok = yes\n"
+        f"    read only = no\n"
+        f"    force user = root\n",
+        encoding="utf-8",
+    )
+
+    assert backend.reload_service() is True
+    assert backend.last_reloaded_at is not None
+    assert smb_client.wait_until(lambda: "docs" in smb_client.visible_shares())
 
 
 def test_update_to_read_only_is_enforced_after_reload(backend, samba_server, smb_client, tmp_path):
