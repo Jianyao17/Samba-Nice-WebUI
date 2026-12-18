@@ -5,7 +5,7 @@ set -eu
 OUT="${OUT:-/out}"
 mkdir -p "$OUT/usr/bin" "$OUT/usr/lib/x86_64-linux-gnu/samba"
 
-for binary in testparm pdbedit; do
+for binary in testparm; do
   cp "/usr/bin/$binary" "$OUT/usr/bin/$binary"
 
   ldd "/usr/bin/$binary" | awk '/=>/ {print $3} /^\t\// {print $1}' | sort -u | while read -r lib; do

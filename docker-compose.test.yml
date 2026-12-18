@@ -1,6 +1,7 @@
 services:
-  # Single all-in-one container: smbd, Samba tooling, the WebUI, and pytest
-  # share one identity database and one filesystem view.
+  # Single all-in-one container for the isolated test stack: smbd, Samba
+  # tooling, the WebUI with the host deployment profile, and pytest share one
+  # identity database and one filesystem view.
   samba-webui:
     build:
       context: .
@@ -14,6 +15,7 @@ services:
       - "1139:139"
     environment:
       - PYTEST_ONLY=0
+      - SAMBA_DEPLOYMENT_PROFILE=host
       - WEBUI_ADMIN_USER=${WEBUI_ADMIN_USER:-admin}
       - WEBUI_ADMIN_PASSWORD=${WEBUI_ADMIN_PASSWORD:-adminpassword}
       - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY:-dev-secret-key-for-testing-only}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Reload Samba configuration for Samba Nice WebUI
+After=smbd.service
+
+# A non-zero exit status (for example when smbd is not running) fails this unit
+# and is recorded in the journal. Reloading does not require systemd to manage
+# the Samba daemon, so the service only depends on the smbcontrol command.
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/smbcontrol smbd reload-config

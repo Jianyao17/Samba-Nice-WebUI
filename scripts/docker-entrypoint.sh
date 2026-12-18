@@ -6,6 +6,10 @@ if [[ "${PYTEST_ONLY:-1}" == "1" ]]; then
     exec "$@"
 fi
 
+# The interactive stack runs the full Host-profile WebUI against the
+# container's own smbd and identity database unless overridden explicitly.
+export SAMBA_DEPLOYMENT_PROFILE="${SAMBA_DEPLOYMENT_PROFILE:-host}"
+
 # Seed an empty /etc volume from the image defaults. Docker's /etc/hosts,
 # /etc/hostname, and /etc/resolv.conf bind mounts must not be overwritten.
 if [[ ! -f /etc/passwd && -d /opt/etc-default ]]; then

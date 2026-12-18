@@ -43,7 +43,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 RUN chmod +x /app/scripts/docker-entrypoint.sh
 
 # 5. Jalankan seluruh test secara default. Set PYTEST_ONLY=0 untuk menjalankan
-#    smbd lalu WebUI di container yang sama (dipakai docker-compose.test.yml).
-ENV PYTEST_ONLY=1
+#    smbd lalu WebUI (host profile) di container yang sama (dipakai
+#    docker-compose.test.yml).
+ENV PYTEST_ONLY=1 \
+    SAMBA_DEPLOYMENT_PROFILE=host
 ENTRYPOINT ["/app/scripts/docker-entrypoint.sh"]
 CMD ["pytest", "-v"]

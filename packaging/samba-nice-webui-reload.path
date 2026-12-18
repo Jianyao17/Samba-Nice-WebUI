@@ -1,0 +1,14 @@
+[Unit]
+Description=Watch Samba include configuration written by Samba Nice WebUI
+
+# PathChanged triggers when the include file is closed after writing and when
+# it is replaced by the WebUI's atomic rename (temporary file moved over the
+# path), and it also catches direct edits made on the host. The matching
+# service unit performs the reload; systemd watches the new file again after
+# each reload.
+[Path]
+PathChanged=/etc/samba/smb.webui.conf
+Unit=samba-nice-webui-reload.service
+
+[Install]
+WantedBy=multi-user.target
