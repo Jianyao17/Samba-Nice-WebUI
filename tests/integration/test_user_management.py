@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from src.core.backup import BackupManager
 from src.core.models import ShareConfig
+from src.samba.linux_backend import LinuxHostSambaBackend
 from src.samba.linux_user_backend import LinuxSambaUserBackend
 
 
@@ -264,3 +266,50 @@ def test_group_principal_grants_access(
         user_backend.remove_user_from_group(username, group_name)
         user_backend.delete_user(username)
         user_backend.delete_group(group_name)
+
+
+def test_identity_password_share_and_history_survive_restart(
+    backend,
+    user_backend,
+    samba_server,
+    tmp_path,
+):
+    username = _unique("webui_")
+    share_name = _unique("usershare_")
+
+    assert user_backend.create_user(username, "PersistPassw0rd!").success
+    try:
+        assert backend.save_share(
+            _share_for_user(share_name, str(samba_server.storage), username)
+        ).is_valid
+        assert any((tmp_path / "backups").iterdir())
+
+        # Recreate the managers against the same persisted configuration and state
+        backup_mgr = BackupManager(
+            backup_dir=tmp_path / "backups",
+            include_conf_path=samba_server.include_conf,
+        )
+        recreated_backend = LinuxHostSambaBackend(
+            include_conf_path=samba_server.include_conf,
+            pid_file=samba_server.pid_file,
+            backup_manager=backup_mgr,
+        )
+        recreated_user_backend = LinuxSambaUserBackend(
+            samba_backend=recreated_backend,
+            samba_conf_path=samba_server.smb_conf,
+        )
+
+        assert recreated_backend.get_status().is_running is True
+        assert recreated_backend.get_share(share_name).valid_users == username
+        assert username in {
+            user.username for user in recreated_user_backend.list_users()
+        }
+        assert backup_mgr.list_snapshots()
+
+        result = _auth_command(
+            samba_server.port, share_name, username, "PersistPassw0rd!"
+        )
+        assert result.returncode == 0
+    finally:
+        backend.delete_share(share_name)
+        user_backend.delete_user(username)

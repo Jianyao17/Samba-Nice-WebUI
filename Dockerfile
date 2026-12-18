@@ -1,9 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# ============================================================
-# Stage 1: builder — install Python dependencies into a virtual environment.
-# uv is only used in this stage and is not included in the final image.
-# ============================================================
+# Stage 1: build the production Python virtual environment.
 FROM python:3.12-slim-bookworm AS builder
 
 COPY --from=ghcr.io/astral-sh/uv:0.5.26 /uv /bin/uv
@@ -15,64 +12,70 @@ ENV UV_LINK_MODE=copy \
 
 WORKDIR /app
 
-# 1. Install dependencies only (cached while pyproject.toml and uv.lock are unchanged)
 COPY pyproject.toml uv.lock README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-install-project
 
-# 2. Install the project itself
 COPY src/ ./src/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable
 
-# ============================================================
-# Stage 2: samba — extract testparm and its runtime libraries.
-# ============================================================
-FROM python:3.12-slim-bookworm AS samba
+# Stage 2: shared runtime with Samba, account tools, supervisor, and WebUI.
+FROM python:3.12-slim-bookworm AS base
 
-# testparm is the only Samba administration tool needed to validate shares.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends samba \
+    && apt-get install -y --no-install-recommends \
+        samba \
+        samba-common-bin \
+        passwd \
+        supervisor \
     && rm -rf /var/lib/apt/lists/*
 
-COPY scripts/collect-samba-tools.sh /tmp/collect-samba-tools.sh
-RUN OUT=/out sh /tmp/collect-samba-tools.sh
-
-# ============================================================
-# Stage 3: runtime — the minimal final image.
-# ============================================================
-FROM python:3.12-slim-bookworm AS runtime
-
-# 1. Copy testparm and its libraries from the samba stage, then update the linker cache.
-#    testparm expects its default state/cache directories to exist even when
-#    only validating an include file.
-COPY --from=samba /out/ /
-RUN ldconfig \
-    && mkdir -p /var/lib/samba /var/cache/samba
-
-# 2. Remove account-management tools shipped by the base image's passwd and
-#    adduser packages; the Docker profile does not manage Samba users or groups.
-RUN rm -f \
-    /usr/bin/chage /usr/bin/chfn /usr/bin/chsh /usr/bin/expiry \
-    /usr/bin/gpasswd /usr/bin/passwd \
-    /usr/sbin/addgroup /usr/sbin/adduser /usr/sbin/chgpasswd \
-    /usr/sbin/chpasswd /usr/sbin/cppw /usr/sbin/cpgr \
-    /usr/sbin/delgroup /usr/sbin/deluser /usr/sbin/groupadd \
-    /usr/sbin/groupdel /usr/sbin/groupmems /usr/sbin/groupmod \
-    /usr/sbin/grpck /usr/sbin/grpconv /usr/sbin/grpunconv \
-    /usr/sbin/newusers /usr/sbin/pwck /usr/sbin/pwconv \
-    /usr/sbin/pwunconv /usr/sbin/useradd /usr/sbin/userdel \
-    /usr/sbin/usermod /usr/sbin/vigr /usr/sbin/vipw
-
-# 3. Copy the builder virtual environment and application code (without uv or cache)
 COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app
 COPY src/ ./src/
+COPY scripts/container-init.sh scripts/docker-entrypoint.sh ./scripts/
+COPY packaging/supervisor.conf /etc/supervisor/conf.d/webui.conf
+
+RUN chmod +x ./scripts/container-init.sh ./scripts/docker-entrypoint.sh \
+    && mkdir -p /var/lib/samba/private /var/cache/samba /var/run/samba /storage \
+    && cp -a /etc /opt/etc-default
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/venv/bin:$PATH" \
-    SAMBA_DEPLOYMENT_PROFILE=docker
+    SAMBA_CONF=/etc/samba/smb.conf \
+    SAMBA_INCLUDE_CONF_PATH=/etc/samba/smb.webui.conf \
+    SAMBA_BACKUP_DIR=/etc/samba/.backups \
+    SAMBA_PID_FILE=/var/run/samba/smbd.pid \
+    ALLOWED_STORAGE_ROOTS=/storage
 
-EXPOSE 8080
-CMD ["python", "-m", "src.main"]
+EXPOSE 8080 445 139
+
+ENTRYPOINT ["/app/scripts/docker-entrypoint.sh"]
+CMD ["/usr/bin/supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]
+
+# Stage 3: test image, built explicitly with --target test.
+FROM base AS test
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends smbclient procps \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /bin/uv /bin/uv
+ENV UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=0 \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/opt/venv
+
+ COPY pyproject.toml uv.lock README.md ./
+ COPY tests/ ./tests/
+ COPY scripts/ ./scripts/
+ RUN --mount=type=cache,target=/root/.cache/uv \
+     uv sync --locked --extra dev --no-editable
+
+ENV PYTEST_ONLY=1
+CMD ["pytest", "-v"]
+
+# Stage 4: production image (default target).
+FROM base AS runtime
