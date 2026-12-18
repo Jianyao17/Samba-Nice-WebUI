@@ -7,8 +7,8 @@ See `proposal.md` for motivation. The current implementation branches on
 `src/samba/linux_backend.py`, `src/ui/layout.py`, `src/ui/dashboard_page.py`,
 and `src/ui/shares/shares_dialogs.py`. The production Dockerfile intentionally
 removed the `passwd` account-management binaries and only copied `testparm` from
-Samba, while `Dockerfile.test` and `scripts/docker-entrypoint.sh` already run
-`smbd` and the full Host-profile WebUI in one container.
+Samba, while a separate test Dockerfile and `scripts/docker-entrypoint.sh`
+already ran `smbd` and the full Host-profile WebUI in one container.
 
 Constraints:
 
@@ -94,8 +94,11 @@ Alternatives considered:
   signal handling, harder log routing, and more custom process-management code.
 - **Keeping `smbd` outside the container**: rejected by the proposal.
 
-The production image does not need `smbclient`; the test image keeps it for
-integration tests.
+One multi-stage `Dockerfile` provides the default `runtime` target for
+production and a `test` target that adds dev dependencies, tests, `smbclient`,
+and `procps`. The production target stays lean; both targets share the Samba
+base, supervisor configuration (`packaging/supervisor.conf`), and container
+initialization.
 
 ### Container bootstrap and first-start state seeding
 
@@ -117,9 +120,10 @@ supervision:
 4. Ensure runtime directories (`/var/run/samba`, `/storage`, and configured
    state parents) exist, then exec the process supervisor.
 
-The test image reuses the same initialization logic, with the test-only
-`PYTEST_ONLY` branch retained for running pytest. The production image has no
-`SAMBA_DEPLOYMENT_PROFILE` export.
+The test target reuses the same initialization logic, with `PYTEST_ONLY=1`
+shortcutting the entrypoint to run pytest directly. The test Compose stack
+overrides the command to use the same supervisord path as production. No image
+exports `SAMBA_DEPLOYMENT_PROFILE`.
 
 Alternative considered: bind-mount individual `/etc/passwd`, `/etc/group`, and
 `/etc/shadow` files. Rejected because Unix account tools replace these files via
@@ -140,7 +144,8 @@ The deployment uses host bind mounts:
 before nested mounts, so the separate `/etc/samba` mount remains visible; the
 host directory corresponding to `/etc/samba` inside the `/etc` bind source may
 appear as an empty mountpoint and is not used. Runtime-only `/var/run/samba` is
-not persisted.
+not persisted. The container uses a stable hostname (`samba-nice-webui` in the
+Compose example) because Samba keys its local server SID by hostname.
 
 ### Host networking and SMB port ownership
 

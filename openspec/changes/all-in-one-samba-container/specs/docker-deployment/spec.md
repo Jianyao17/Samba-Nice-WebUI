@@ -256,7 +256,9 @@ missing without overwriting existing settings.
 After container removal and recreation with the same state and data mounts,
 Samba share definitions, configuration history, Unix users and groups, Samba
 passwords, and Samba server identity SHALL remain available. No account or share
-state SHALL be recreated as empty when the persisted mounts are present.
+state SHALL be recreated as empty when the persisted mounts are present. The
+documented deployment SHALL use a stable container hostname so Samba's
+per-host SID key stays unchanged.
 
 #### Scenario: Users and passwords survive recreation
 
@@ -271,6 +273,7 @@ state SHALL be recreated as empty when the persisted mounts are present.
 #### Scenario: Server identity survives recreation
 
 - **WHEN** the container is recreated with its persisted `/var/lib/samba` mount
+  and stable hostname
 - **THEN** the Samba server identity is preserved
 
 ## REMOVED Requirements
@@ -328,7 +331,7 @@ privileged mode, Docker socket access, or host PID namespace sharing.
 **Reason**: Replaced by the container test stack that exercises the unified
 full-feature application and container bootstrap.
 
-**Migration**: Use the updated `Dockerfile.test` and `docker-compose.test.yml`.
+**Migration**: Use the updated `Dockerfile` `test` target and `docker-compose.test.yml`.
 
 ### Requirement: Host-managed Samba reload
 
