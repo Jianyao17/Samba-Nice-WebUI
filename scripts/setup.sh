@@ -48,7 +48,7 @@ run() {
 
 usage() {
     cat <<'EOF'
-Samba-Nice-WebUI Bare-Metal Installer
+Samba-Nice-WebUI Host Installer
 
 Usage: setup.sh [OPTIONS]
 
@@ -523,6 +523,7 @@ WEBUI_ADMIN_USER=${ADMIN_USER}
 WEBUI_ADMIN_PASSWORD=${ADMIN_PASSWORD}
 WEBUI_SECRET_KEY=${secret_key}
 WEBUI_AUTO_RELOAD=false
+SAMBA_DEPLOYMENT_PROFILE=host
 SAMBA_INCLUDE_CONF_PATH=${SMB_WEBUI_CONF}
 SAMBA_BACKUP_DIR=${BACKUP_DIR}
 SAMBA_PID_FILE=${PID_FILE}

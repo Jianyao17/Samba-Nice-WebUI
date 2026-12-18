@@ -192,6 +192,8 @@ def test_argument_parsing_help():
         timeout=10,
     )
     assert res.returncode == 0
+    assert "Host Installer" in res.stdout
+    assert "Bare-Metal" not in res.stdout
     for flag in [
         "--version",
         "--admin-user",
@@ -320,6 +322,7 @@ def test_setup_env_file_fresh_and_rerun():
         assert "WEBUI_ADMIN_PASSWORD=supersecretpassword" in content1
         assert "ALLOWED_STORAGE_ROOTS=/mnt/primary" in content1
         assert "WEBUI_SECRET_KEY=" in content1
+        assert "SAMBA_DEPLOYMENT_PROFILE=host" in content1
 
         # 2. Re-run without ALLOWED_ROOTS preserves file byte-for-byte
         code_rerun = f"""
@@ -332,6 +335,7 @@ def test_setup_env_file_fresh_and_rerun():
         assert res_rerun.returncode == 0
         content2 = env_file_path.read_text()
         assert content1 == content2
+        assert "SAMBA_DEPLOYMENT_PROFILE=host" in content2
 
         # 3. Re-run with ALLOWED_ROOTS updates only that line and makes backup
         code_update = f"""
@@ -346,6 +350,7 @@ def test_setup_env_file_fresh_and_rerun():
         content3 = env_file_path.read_text()
         assert "ALLOWED_STORAGE_ROOTS=/mnt/updated" in content3
         assert "WEBUI_ADMIN_PASSWORD=supersecretpassword" in content3
+        assert "SAMBA_DEPLOYMENT_PROFILE=host" in content3
 
         # Confirm backup was created
         backups = list(Path(env_dir).glob("webui.env.bak.*"))
@@ -653,6 +658,7 @@ def test_setup_env_file_updates_credentials_when_changed():
             "WEBUI_ADMIN_PASSWORD=oldsecret\n"
             "WEBUI_SECRET_KEY=keep-this-secret\n"
             "WEBUI_AUTO_RELOAD=false\n"
+            "SAMBA_DEPLOYMENT_PROFILE=host\n"
             f"SAMBA_INCLUDE_CONF_PATH={samba_dir}/smb.webui.conf\n"
             f"SAMBA_BACKUP_DIR={samba_dir}/.backups\n"
             "SAMBA_PID_FILE=/run/samba/smbd.pid\n"
@@ -676,8 +682,60 @@ def test_setup_env_file_updates_credentials_when_changed():
         assert "WEBUI_ADMIN_PASSWORD=newsecret" in content
         assert "ALLOWED_STORAGE_ROOTS=/mnt/data" in content
         assert "WEBUI_SECRET_KEY=keep-this-secret" in content
+        assert "SAMBA_DEPLOYMENT_PROFILE=host" in content
         backups = list(Path(env_dir).glob("webui.env.bak.*"))
         assert len(backups) == 1
+
+
+def test_setup_env_file_preserves_existing_without_profile_key():
+    """
+    Existing env files without a profile key stay unchanged; host remains the default.
+    """
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir).as_posix()
+        env_dir = f"{tmp_path}/etc/samba-nice-webui"
+        env_file = f"{env_dir}/webui.env"
+        os.makedirs(env_dir, exist_ok=True)
+        original = (
+            "WEBUI_ADMIN_USER=legacyadmin\n"
+            "WEBUI_ADMIN_PASSWORD=legacysecret\n"
+            "WEBUI_SECRET_KEY=legacy-secret\n"
+            "ALLOWED_STORAGE_ROOTS=/mnt/legacy\n"
+        )
+        Path(env_file).write_text(original)
+
+        code_rerun = f"""
+        ENV_DIR="{env_dir}"
+        ENV_FILE="{env_file}"
+        ADMIN_USER=""
+        ADMIN_PASSWORD=""
+        ALLOWED_ROOTS=""
+        VALIDATED_ROOTS_CSV="/mnt/legacy"
+        setup_env_file
+        """
+        res_rerun = run_bash_code(code_rerun)
+        assert res_rerun.returncode == 0
+        content1 = Path(env_file).read_text()
+        assert content1 == original
+        assert "SAMBA_DEPLOYMENT_PROFILE=" not in content1
+        assert not list(Path(env_dir).glob("webui.env.bak.*"))
+
+        code_update = f"""
+        ENV_DIR="{env_dir}"
+        ENV_FILE="{env_file}"
+        ADMIN_USER=""
+        ADMIN_PASSWORD=""
+        ALLOWED_ROOTS="/mnt/updated"
+        VALIDATED_ROOTS_CSV="/mnt/updated"
+        setup_env_file
+        """
+        res_update = run_bash_code(code_update)
+        assert res_update.returncode == 0
+        content2 = Path(env_file).read_text()
+        assert "ALLOWED_STORAGE_ROOTS=/mnt/updated" in content2
+        assert "WEBUI_SECRET_KEY=legacy-secret" in content2
+        assert "SAMBA_DEPLOYMENT_PROFILE=" not in content2
+        assert len(list(Path(env_dir).glob("webui.env.bak.*"))) == 1
 
 
 def test_uninstall_and_purge_file_preservation():
