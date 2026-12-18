@@ -1,17 +1,12 @@
+import logging
 import os
 import signal
-import logging
 import subprocess
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 from src.core.backup import BackupManager
-from src.core.deployment import (
-    DeploymentProfile,
-    ProfileCapabilities,
-    capabilities_for,
-)
 from src.core.models import ServerStatus, ShareConfig, ValidationResult
 from src.samba.backend import SambaBackend
 from src.samba.parser import (
@@ -27,16 +22,9 @@ logger = logging.getLogger(__name__)
 
 class LinuxHostSambaBackend(SambaBackend):
     """
-    Production Samba backend for Linux hosts.
-
-    Interacts directly with host Linux filesystem mounts and daemons:
-    - Writes shares to a dedicated include configuration file (e.g. smb.webui.conf).
-    - Validates configuration using local 'testparm' binary without invoking a shell.
-    - In the host profile, sends SIGHUP to the smbd daemon PID to reload configuration
-      without downtime and reports daemon status from the PID file.
-    - In the docker profile, acts as a configuration writer only: it never reads a
-      PID file or signals a daemon and leaves reloading to the host.
-    - Captures timestamped backups prior to applying modifications.
+    Local Samba backend for Linux hosts and the all-in-one container.
+    Writes managed shares to the include file, validates with `testparm`,
+    and reloads `smbd` with SIGHUP using the configured PID file.
     """
 
     def __init__(
@@ -44,64 +32,45 @@ class LinuxHostSambaBackend(SambaBackend):
         include_conf_path: Path,
         pid_file: Path,
         backup_manager: BackupManager,
-        capabilities: Optional[ProfileCapabilities] = None,
     ):
-        # 1. Initialize file references, backup manager, and profile capabilities
         self.pid_file = pid_file
         self.include_conf_path = include_conf_path
         self.backup_manager = backup_manager
-        self.capabilities = (
-            capabilities
-            if capabilities is not None
-            else capabilities_for(DeploymentProfile.HOST)
-        )
         self.last_reloaded_at: Optional[datetime] = None
 
         self.include_conf_path.parent.mkdir(parents=True, exist_ok=True)
 
     def get_status(self) -> ServerStatus:
-        # 1. The docker profile never inspects a PID file or reports a stopped daemon
-        if not self.capabilities.daemon_control:
+        if not self.pid_file.exists():
             return ServerStatus(
                 is_running=False,
                 shares_count=len(self.list_shares()),
                 last_reloaded_at=self.last_reloaded_at,
             )
 
-        # 2. Check if the PID file exists
-        if not self.pid_file.exists():
-            return ServerStatus(
-                is_running=False,
-                shares_count=len(self.list_shares()),
-                last_reloaded_at=self.last_reloaded_at
-            )
-
+        # A malformed, dead, or inaccessible PID means the daemon is stopped.
         try:
-            # 3. Read PID and check if process is currently alive
-            pid = int(self.pid_file.read_text().strip())
+            pid = int(self.pid_file.read_text(encoding="utf-8").strip())
             os.kill(pid, 0)
             is_running = True
-        except (ValueError, ProcessLookupError, PermissionError):
+        except (ValueError, OSError):
             is_running = False
             pid = None
 
-        # 4. Return aggregated daemon status
         return ServerStatus(
             is_running=is_running,
             pid=pid,
             shares_count=len(self.list_shares()),
-            last_reloaded_at=self.last_reloaded_at
+            last_reloaded_at=self.last_reloaded_at,
         )
 
     def list_shares(self) -> list[ShareConfig]:
-        # 1. Parse all shares contained in the dedicated include file
         if not self.include_conf_path.exists():
             return []
 
         return parse_conf_file(self.include_conf_path)
 
     def get_share(self, name: str) -> Optional[ShareConfig]:
-        # 1. Locate specific share configuration by name
         clean_name = name.strip().lower()
         for share in self.list_shares():
             if share.name.lower() == clean_name:
@@ -110,15 +79,15 @@ class LinuxHostSambaBackend(SambaBackend):
         return None
 
     def validate_config(self, conf_file_path: Path) -> ValidationResult:
-        # 1. Run testparm binary without invoking a shell
         try:
             result = subprocess.run(
                 ["testparm", "-s", str(conf_file_path)],
                 capture_output=True,
                 text=True,
-                check=False
+                check=False,
             )
 
+            # testparm exits non-zero when the configuration is invalid.
             is_valid = result.returncode == 0
             message = result.stdout if is_valid else result.stderr
             return ValidationResult(is_valid=is_valid, message=message.strip())
@@ -128,8 +97,8 @@ class LinuxHostSambaBackend(SambaBackend):
                 is_valid=False,
                 message=(
                     "Binary 'testparm' not found. "
-                    "Install samba-common-bin on the host."
-                )
+                    "Use the official Docker image or install samba-common-bin."
+                ),
             )
 
     def save_share(
@@ -137,7 +106,7 @@ class LinuxHostSambaBackend(SambaBackend):
         share: ShareConfig,
         original_name: Optional[str] = None,
     ) -> ValidationResult:
-        # 1. Build a validated create/update/rename plan (duplicate-safe)
+        # Validate the change before touching the include file
         try:
             plan = prepare_share_save(self.list_shares(), share, original_name)
         except ShareMutationError as exc:
@@ -147,16 +116,14 @@ class LinuxHostSambaBackend(SambaBackend):
         saved_share.conf_file = self.include_conf_path.name
         original_display = original_name.strip() if original_name else None
 
-        # 2. Write entire updated configuration to temporary file
+        # Write and validate a temp file, then replace it atomically
         temp_file = self._write_temp_file(plan.shares)
-
-        # 3. Validate configuration syntax via testparm
         val_result = self.validate_config(temp_file)
         if not val_result.is_valid:
             temp_file.unlink(missing_ok=True)
             return val_result
 
-        # 4. Snapshot the current state before committing changes
+        # Keep the previous state in history before replacing the include file.
         if plan.is_rename:
             before_description = (
                 f"Configuration before renaming share '{original_display}' "
@@ -167,40 +134,24 @@ class LinuxHostSambaBackend(SambaBackend):
         else:
             before_description = f"Configuration before saving share '{saved_share.name}'"
         self.backup_manager.create_snapshot(before_description)
-
-        # 5. Atomically replace dedicated include configuration file
         temp_file.replace(self.include_conf_path)
 
-        # 6. Reload only when this profile controls the Samba daemon
-        if self.capabilities.daemon_control:
-            self.reload_service()
+        self.reload_service()
 
-        # 7. Record the resulting configuration as a history entry
         if plan.is_rename:
             after_description = f"Renamed share '{original_display}' to '{saved_share.name}'"
+            message = f"Share '{original_display}' renamed to '{saved_share.name}' and applied."
         elif original_display is not None:
             after_description = f"Updated share '{saved_share.name}'"
+            message = f"Share '{saved_share.name}' updated and applied."
         else:
             after_description = f"Saved share '{saved_share.name}'"
+            message = f"Share '{saved_share.name}' created and applied."
         self.backup_manager.create_snapshot(after_description)
-
-        # 8. Return a message describing the applied or saved operation
-        if plan.is_rename:
-            action = f"Share '{original_display}' renamed to '{saved_share.name}'"
-        elif original_display is not None:
-            action = f"Share '{saved_share.name}' updated"
-        else:
-            action = f"Share '{saved_share.name}' created"
-
-        if self.capabilities.daemon_control:
-            message = f"{action} and applied."
-        else:
-            message = f"{action} and saved for host-side reload."
 
         return ValidationResult(is_valid=True, message=message)
 
     def delete_share(self, name: str) -> bool:
-        # 1. Sanitize requested share name
         clean_name = sanitize_share_name(name)
         current_shares = self.list_shares()
 
@@ -208,7 +159,7 @@ class LinuxHostSambaBackend(SambaBackend):
         if len(remaining_shares) == len(current_shares):
             return False
 
-        # 2. Write remaining shares to a temporary file and validate before commit
+        # Write and validate the remaining shares before committing
         temp_file = self._write_temp_file(remaining_shares)
         val_result = self.validate_config(temp_file)
         if not val_result.is_valid:
@@ -220,26 +171,16 @@ class LinuxHostSambaBackend(SambaBackend):
             )
             return False
 
-        # 3. Snapshot the current state before deletion
-        self.backup_manager.create_snapshot(f"Configuration before deleting share '{clean_name}'")
-
-        # 4. Atomically replace the dedicated include configuration file
+        self.backup_manager.create_snapshot(
+            f"Configuration before deleting share '{clean_name}'"
+        )
         temp_file.replace(self.include_conf_path)
 
-        # 5. Reload only when this profile controls the Samba daemon
-        if self.capabilities.daemon_control:
-            self.reload_service()
-
-        # 6. Record the resulting configuration as a history entry
+        self.reload_service()
         self.backup_manager.create_snapshot(f"Deleted share '{clean_name}'")
         return True
 
     def reload_service(self) -> bool:
-        # 1. The docker profile only writes configuration; the host reloads Samba
-        if not self.capabilities.daemon_control:
-            return False
-
-        # 2. Read the master smbd PID from the configured PID file
         try:
             pid = int(self.pid_file.read_text(encoding="utf-8").strip())
         except FileNotFoundError:
@@ -266,8 +207,8 @@ class LinuxHostSambaBackend(SambaBackend):
             )
             return False
 
-        # 3. Send SIGHUP so smbd re-reads its configuration without downtime
         try:
+            # SIGHUP reloads the config without restarting smbd.
             os.kill(pid, signal.SIGHUP)
         except PermissionError as exc:
             logger.warning(

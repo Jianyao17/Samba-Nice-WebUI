@@ -1,12 +1,4 @@
-import pytest
-from pydantic import ValidationError
-
 from src.config import Settings
-from src.core.deployment import (
-    DeploymentProfile,
-    ProfileCapabilities,
-    capabilities_for,
-)
 
 
 def _settings_from_env(monkeypatch, value: str | None = None) -> Settings:
@@ -19,34 +11,22 @@ def _settings_from_env(monkeypatch, value: str | None = None) -> Settings:
     return Settings(_env_file=None)
 
 
-def test_deployment_profile_defaults_to_host(monkeypatch):
+def test_settings_has_no_deployment_profile_field(monkeypatch):
     loaded = _settings_from_env(monkeypatch)
 
-    assert loaded.deployment_profile is DeploymentProfile.HOST
+    assert "deployment_profile" not in Settings.model_fields
+    assert not hasattr(loaded, "deployment_profile")
 
 
-def test_deployment_profile_accepts_docker(monkeypatch):
+def test_legacy_deployment_profile_environment_value_is_ignored(monkeypatch):
     loaded = _settings_from_env(monkeypatch, "docker")
 
-    assert loaded.deployment_profile is DeploymentProfile.DOCKER
+    assert loaded.webui_port == 8080
+    assert not hasattr(loaded, "deployment_profile")
 
 
-def test_deployment_profile_rejects_invalid_value(monkeypatch):
-    with pytest.raises(ValidationError) as exc_info:
-        _settings_from_env(monkeypatch, "invalid-profile")
+def test_legacy_invalid_deployment_profile_environment_value_is_ignored(monkeypatch):
+    loaded = _settings_from_env(monkeypatch, "invalid-profile")
 
-    assert "invalid-profile" in str(exc_info.value)
-
-
-def test_profile_capabilities_match_profile():
-    host = capabilities_for(DeploymentProfile.HOST)
-    docker = capabilities_for(DeploymentProfile.DOCKER)
-
-    assert isinstance(host, ProfileCapabilities)
-    assert host.user_management is True
-    assert host.daemon_control is True
-    assert host.config_writer_only is False
-
-    assert docker.user_management is False
-    assert docker.daemon_control is False
-    assert docker.config_writer_only is True
+    assert loaded.webui_port == 8080
+    assert not hasattr(loaded, "deployment_profile")

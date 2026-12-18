@@ -2,11 +2,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from nicegui import app, ui
 
-from src.core.deployment import (
-    DeploymentProfile,
-    ProfileCapabilities,
-    capabilities_for,
-)
 from src.core.models import ServerStatus
 from src.samba.backend import SambaBackend
 
@@ -30,7 +25,11 @@ _NAV_ITEMS = [
     ("History", "/backups", "history", lambda t: "History" in t or "Backup" in t),
 ]
 
-_USERS_NAV_PATH = "/users"
+_NAV_CONTAINER_CLASSES = (
+    "order-3 md:order-2 w-full md:w-auto h-11 sm:h-12 md:h-14 "
+    f"grid grid-cols-{len(_NAV_ITEMS)} md:flex md:items-stretch border-t border-slate-800 "
+    "md:border-t-0 p-0 m-0"
+)
 
 _TITLE_CLASSES = "text-2xl font-bold text-slate-800 dark:text-slate-100"
 _DESCRIPTION_CLASSES = "text-sm text-slate-500 min-w-0 sm:flex-1"
@@ -40,97 +39,32 @@ _COUNT_CLASSES = (
 )
 
 
-def resolve_capabilities(
-    backend: SambaBackend,
-    capabilities: ProfileCapabilities | None = None,
-) -> ProfileCapabilities:
-    """
-    Resolve capabilities from an explicit value, the backend, or the host default.
-    """
-    if capabilities is not None:
-        return capabilities
-    backend_capabilities = getattr(backend, "capabilities", None)
-    if isinstance(backend_capabilities, ProfileCapabilities):
-        return backend_capabilities
-    return capabilities_for(DeploymentProfile.HOST)
-
-
-def visible_nav_items(
-    capabilities: ProfileCapabilities,
-) -> list[tuple[str, str, str, object]]:
-    """
-    Return the navigation entries available for the active profile.
-    """
-    return [
-        item
-        for item in _NAV_ITEMS
-        if capabilities.user_management or item[1] != _USERS_NAV_PATH
-    ]
-
-
-def nav_grid_columns(capabilities: ProfileCapabilities) -> int:
-    """
-    Return the mobile navigation grid column count for the active profile.
-    """
-    return len(visible_nav_items(capabilities))
-
-
-def _nav_container_classes(capabilities: ProfileCapabilities) -> str:
-    """
-    Build the navigation container classes for the active profile.
-    """
-    columns = nav_grid_columns(capabilities)
-    return (
-        "order-3 md:order-2 w-full md:w-auto h-11 sm:h-12 md:h-14 "
-        f"grid grid-cols-{columns} md:flex md:items-stretch border-t border-slate-800 "
-        "md:border-t-0 p-0 m-0"
-    )
-
-
 @dataclass(frozen=True)
 class HeaderStatus:
     """
-    Profile-specific header status content and reload visibility.
+    Header status badge content.
     """
 
     badge_color: str
     mobile_text: str
     desktop_text: str
-    show_reload: bool
-    tooltip: str | None = None
 
 
-def build_header_status(
-    backend: SambaBackend,
-    capabilities: ProfileCapabilities | None = None,
-) -> HeaderStatus:
+def build_header_status(backend: SambaBackend) -> HeaderStatus:
     """
-    Build the header status badge for the active deployment profile.
+    Build the header status badge from the Samba daemon status.
     """
-    resolved = resolve_capabilities(backend, capabilities)
-
-    if resolved.daemon_control:
-        status: ServerStatus = backend.get_status()
-        if status.is_running:
-            return HeaderStatus(
-                badge_color="positive",
-                mobile_text="Running",
-                desktop_text=f"smbd: PID {status.pid}",
-                show_reload=True,
-            )
+    status: ServerStatus = backend.get_status()
+    if status.is_running:
         return HeaderStatus(
-            badge_color="negative",
-            mobile_text="Stopped",
-            desktop_text="smbd: stopped",
-            show_reload=True,
+            badge_color="positive",
+            mobile_text="Running",
+            desktop_text=f"smbd: PID {status.pid}",
         )
-
     return HeaderStatus(
-        badge_color="info",
-        mobile_text="Config writer",
-        desktop_text="Host applies configuration",
-        show_reload=False,
-        tooltip="Changes are saved for the host to apply.",
+        badge_color="negative",
+        mobile_text="Stopped",
+        desktop_text="smbd: stopped",
     )
 
 
@@ -176,10 +110,7 @@ def page_layout(
     backend: SambaBackend,
     *,
     show_title: bool = True,
-    capabilities: ProfileCapabilities | None = None,
 ):
-    resolved = resolve_capabilities(backend, capabilities)
-
     # 1. Enforce user authentication
     if not is_authenticated():
         ui.navigate.to("/login")
@@ -208,27 +139,24 @@ def page_layout(
         with ui.row().classes(
             "order-2 md:order-3 flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 h-12 sm:h-14 shrink-0 flex-nowrap"
         ):
-            header_status = build_header_status(backend, resolved)
+            header_status = build_header_status(backend)
             badge = ui.badge(color=header_status.badge_color).props("rounded").classes(
                 "text-[11px] sm:text-xs font-mono px-2 sm:px-2.5 py-1 whitespace-nowrap"
             )
             with badge:
                 ui.label(header_status.mobile_text).classes("lt-sm leading-none")
                 ui.label(header_status.desktop_text).classes("gt-xs leading-none")
-            if header_status.tooltip:
-                badge.tooltip(header_status.tooltip)
 
-            if header_status.show_reload:
-                def trigger_reload():
-                    success = backend.reload_service()
-                    if success:
-                        ui.notify("Samba configuration reloaded successfully (SIGHUP)", type="positive")
-                    else:
-                        ui.notify("Failed to signal reload to Samba daemon", type="negative")
+            def trigger_reload():
+                success = backend.reload_service()
+                if success:
+                    ui.notify("Samba configuration reloaded successfully (SIGHUP)", type="positive")
+                else:
+                    ui.notify("Failed to signal reload to Samba daemon", type="negative")
 
-                ui.button(icon="sync", on_click=trigger_reload).props(
-                    "flat round text-color=white size=sm"
-                ).classes("w-8 h-8 sm:w-9 sm:h-9 hover:bg-slate-800 transition-colors").tooltip("Reload Samba Daemon")
+            ui.button(icon="sync", on_click=trigger_reload).props(
+                "flat round text-color=white size=sm"
+            ).classes("w-8 h-8 sm:w-9 sm:h-9 hover:bg-slate-800 transition-colors").tooltip("Reload Samba Daemon")
 
             def handle_logout():
                 app.storage.user["authenticated"] = False
@@ -239,8 +167,8 @@ def page_layout(
             ).classes("hover:bg-slate-800 transition-colors w-8 h-8 sm:w-9 sm:h-9").tooltip("Log Out")
 
         # Baris 2 (Mobile) / Tengah (Desktop): Tombol halaman sebaris dengan tinggi penuh & hover luas
-        with ui.element("nav").classes(_nav_container_classes(resolved)):
-            for label, path, icon, is_active_fn in visible_nav_items(resolved):
+        with ui.element("nav").classes(_NAV_CONTAINER_CLASSES):
+            for label, path, icon, is_active_fn in _NAV_ITEMS:
                 active = is_active_fn(title)
                 btn_classes = (
                     "flex items-center justify-center gap-1 sm:gap-2 "

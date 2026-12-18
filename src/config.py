@@ -1,10 +1,7 @@
 import json
 from pathlib import Path
-from typing import Any, Union
-from pydantic import Field
+from typing import Union
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-from src.core.deployment import DeploymentProfile
 
 
 class Settings(BaseSettings):
@@ -14,8 +11,9 @@ class Settings(BaseSettings):
     Provides centralized, typed settings for WebUI network bindings, authentication
     credentials, the dedicated Samba include file path, and allowed storage boundary directories.
 
-    The primary smb.conf is never read or written by this application — only the dedicated
-    include file (SAMBA_INCLUDE_CONF_PATH) is managed. This keeps the scope minimal and safe.
+    The primary smb.conf is never read or written by the WebUI — only the dedicated
+    include file (SAMBA_INCLUDE_CONF_PATH) is managed. The Host installer or container
+    startup adds the include directive to smb.conf.
     """
 
     # 1. WebUI server credentials and network bindings
@@ -25,14 +23,10 @@ class Settings(BaseSettings):
     webui_admin_password: str = "adminpassword"
     webui_secret_key: str = "change-this-secret-key-in-production"
     webui_auto_reload: bool = False
-    deployment_profile: DeploymentProfile = Field(
-        default=DeploymentProfile.HOST,
-        validation_alias="SAMBA_DEPLOYMENT_PROFILE",
-    )
 
     # 2. Samba paths - only the dedicated include file is managed by this app.
-    #    The primary smb.conf is NEVER read or written; the user must add one
-    #    'include = <path>' directive to it pointing at this file.
+    #    The primary smb.conf is NEVER read or written by the WebUI; the Host
+    #    installer or container startup adds the include directive.
     samba_include_conf_path: Path = Path("/etc/samba/smb.webui.conf")
     samba_backup_dir: Path = Path("/etc/samba/.backups")
     samba_pid_file: Path = Path("/var/run/samba/smbd.pid")

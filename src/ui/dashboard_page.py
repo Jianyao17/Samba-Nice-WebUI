@@ -1,19 +1,10 @@
-from dataclasses import dataclass
-from datetime import datetime
-from pathlib import Path
-
 from nicegui import ui
 
 from src.config import settings
-from src.core.deployment import ProfileCapabilities
 from src.core.models import ServerStatus
 from src.samba.backend import SambaBackend
-from src.ui.layout import page_layout, render_page_header, resolve_capabilities
+from src.ui.layout import page_layout, render_page_header
 
-
-_MISSING_CONFIG_TEXT = "Not created yet"
-_UNKNOWN_CONFIG_TEXT = "Unknown"
-_CONFIG_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 _CARD_CLASSES = (
     "w-full p-4 sm:p-5 rounded-xl border border-slate-200 dark:border-slate-700 "
@@ -31,52 +22,11 @@ _CARD_FOOTER_CLASSES = (
 )
 
 
-@dataclass(frozen=True)
-class ConfigurationStatus:
+def dashboard_description() -> str:
     """
-    Docker-profile view of the managed include configuration file.
+    Return the dashboard subtitle.
     """
-
-    file_name: str
-    file_path: str
-    exists: bool
-    modified_display: str
-
-
-def build_config_status(include_conf_path: Path | None = None) -> ConfigurationStatus:
-    """
-    Build configuration file status without touching a Samba daemon.
-    """
-    path = Path(include_conf_path) if include_conf_path is not None else settings.samba_include_conf_path
-    try:
-        modified_at = path.stat().st_mtime
-    except FileNotFoundError:
-        exists = False
-        modified_display = _MISSING_CONFIG_TEXT
-    except OSError:
-        exists = False
-        modified_display = _UNKNOWN_CONFIG_TEXT
-    else:
-        exists = True
-        modified_display = datetime.fromtimestamp(modified_at).strftime(
-            _CONFIG_TIME_FORMAT
-        )
-
-    return ConfigurationStatus(
-        file_name=path.name,
-        file_path=str(path),
-        exists=exists,
-        modified_display=modified_display,
-    )
-
-
-def dashboard_description(capabilities: ProfileCapabilities) -> str:
-    """
-    Return the dashboard subtitle for the active deployment profile.
-    """
-    if capabilities.daemon_control:
-        return "Overview of Samba daemon status, active network shares, and storage roots."
-    return "Overview of configuration management status, active network shares, and storage roots."
+    return "Overview of Samba daemon status, active network shares, and storage roots."
 
 
 def _render_metric_card(
@@ -114,9 +64,9 @@ def _render_metric_card(
                 footer_label.tooltip(footer_tooltip)
 
 
-def _render_host_daemon_card(status: ServerStatus) -> None:
+def _render_daemon_card(status: ServerStatus) -> None:
     """
-    Render the host-profile Samba daemon status card.
+    Render the Samba daemon status card.
     """
     with ui.card().props("flat bordered").classes(_CARD_CLASSES):
         with ui.row().classes("items-center justify-between w-full"):
@@ -146,41 +96,23 @@ def _render_host_daemon_card(status: ServerStatus) -> None:
 
 def create_dashboard_page(
     backend: SambaBackend,
-    capabilities: ProfileCapabilities | None = None,
 ):
-    resolved = resolve_capabilities(backend, capabilities)
-
     with page_layout(
         "Dashboard",
         backend,
         show_title=False,
-        capabilities=resolved,
     ) as authenticated:
         if not authenticated:
             return
 
-        status = backend.get_status() if resolved.daemon_control else None
-        config_status = build_config_status() if not resolved.daemon_control else None
+        status = backend.get_status()
         shares = backend.list_shares()
 
-        render_page_header("Dashboard", dashboard_description(resolved))
+        render_page_header("Dashboard", dashboard_description())
 
         # 1. Metric summary cards
         with ui.row().classes("w-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"):
-            if resolved.daemon_control and status is not None:
-                _render_host_daemon_card(status)
-            else:
-                _render_metric_card(
-                    "Configuration File",
-                    "description",
-                    "bg-sky-50 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400",
-                    config_status.file_name,
-                    value_classes=_CARD_VALUE_CLASSES + " break-all",
-                    footer_icon="folder",
-                    footer_text=config_status.file_path,
-                    truncate_footer=True,
-                    footer_tooltip=config_status.file_path,
-                )
+            _render_daemon_card(status)
 
             # Active shares card
             _render_metric_card(
@@ -207,36 +139,19 @@ def create_dashboard_page(
                 footer_tooltip=roots_summary,
             )
 
-            if resolved.daemon_control and status is not None:
-                reload_str = status.last_reloaded_at.strftime("%H:%M:%S") if status.last_reloaded_at else "Never"
-                _render_metric_card(
-                    "Last Reload",
-                    "sync",
-                    "bg-violet-50 dark:bg-violet-950/40 text-violet-600 dark:text-violet-400",
-                    reload_str,
-                    footer_icon="bolt",
-                    footer_text="Via SIGHUP reload",
-                    footer_icon_classes="text-emerald-500 shrink-0",
-                    footer_text_classes="text-slate-500 dark:text-slate-400",
-                )
-            else:
-                _render_metric_card(
-                    "Last Modified",
-                    "schedule",
-                    "bg-violet-50 dark:bg-violet-950/40 text-violet-600 dark:text-violet-400",
-                    config_status.modified_display,
-                    value_classes="text-lg font-bold text-slate-800 dark:text-slate-100 mt-2 mb-1 leading-none break-all",
-                    footer_icon="auto_mode",
-                    footer_text="Host applies changes automatically",
-                    footer_icon_classes="text-emerald-500 shrink-0",
-                    footer_text_classes="text-slate-500 dark:text-slate-400",
-                )
+            reload_str = status.last_reloaded_at.strftime("%H:%M:%S") if status.last_reloaded_at else "Never"
+            _render_metric_card(
+                "Last Reload",
+                "sync",
+                "bg-violet-50 dark:bg-violet-950/40 text-violet-600 dark:text-violet-400",
+                reload_str,
+                footer_icon="bolt",
+                footer_text="Via SIGHUP reload",
+                footer_icon_classes="text-emerald-500 shrink-0",
+                footer_text_classes="text-slate-500 dark:text-slate-400",
+            )
 
-        shares_heading = (
-            "Active Samba Shares"
-            if resolved.daemon_control
-            else "Configured Samba Shares"
-        )
+        shares_heading = "Active Samba Shares"
 
         # 2. Shares quick overview table
         with ui.card().props("flat bordered").classes(

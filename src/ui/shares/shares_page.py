@@ -6,7 +6,6 @@ import socket
 from nicegui import ui
 
 from src.config import settings
-from src.core.deployment import ProfileCapabilities
 from src.core.smb_address import (
     build_smb_uri,
     build_unc_path,
@@ -15,7 +14,7 @@ from src.core.smb_address import (
 from src.samba.backend import SambaBackend
 from src.samba.user_backend import SambaUserBackend
 from src.storage.dir_manager import StorageDirectoryManager
-from src.ui.layout import page_layout, render_page_header, resolve_capabilities
+from src.ui.layout import page_layout, render_page_header
 from src.ui.shares.shares_components import (
     render_empty_state,
     render_share_card,
@@ -45,38 +44,25 @@ def _resolve_smb_host() -> str:
         return "localhost"
 
 
-def shares_page_description(
-    capabilities: ProfileCapabilities,
-    include_name: str,
-) -> str:
+def shares_page_description(include_name: str) -> str:
     """
-    Build the shares page description for the active deployment profile.
+    Build the shares page description.
     """
-    apply_text = (
-        "Changes are validated and saved for host-side reload."
-        if capabilities.config_writer_only
-        else "Changes are validated and applied immediately."
-    )
     return (
         f"Configure and manage Samba shares stored in {include_name}. "
-        f"{apply_text}"
+        "Changes are validated and applied immediately."
     )
 
 
 def create_shares_page(
     backend: SambaBackend,
     dir_manager: StorageDirectoryManager,
-    user_backend: SambaUserBackend | None = None,
-    capabilities: ProfileCapabilities | None = None,
+    user_backend: SambaUserBackend,
 ):
-    resolved = resolve_capabilities(backend, capabilities)
-    effective_user_backend = user_backend if resolved.user_management else None
-
     with page_layout(
         "Share Configurations",
         backend,
         show_title=False,
-        capabilities=resolved,
     ) as authenticated:
         if not authenticated:
             return
@@ -90,7 +76,6 @@ def create_shares_page(
             count_label = render_page_header(
                 "Share Configurations",
                 shares_page_description(
-                    resolved,
                     settings.samba_include_conf_path.name,
                 ),
                 count=True,
@@ -101,8 +86,7 @@ def create_shares_page(
                     backend,
                     dir_manager,
                     refresh_shares,
-                    effective_user_backend,
-                    capabilities=resolved,
+                    user_backend,
                 ),
             )
 
@@ -122,8 +106,7 @@ def create_shares_page(
                             backend,
                             dir_manager,
                             refresh_shares,
-                            effective_user_backend,
-                            capabilities=resolved,
+                            user_backend,
                         )
                     )
                     return
@@ -144,14 +127,12 @@ def create_shares_page(
                             backend,
                             dir_manager,
                             refresh_shares,
-                            effective_user_backend,
-                            capabilities=resolved,
+                            user_backend,
                         ),
                         on_delete=lambda selected: open_delete_dialog(
                             selected,
                             backend,
                             refresh_shares,
-                            capabilities=resolved,
                         ),
                     )
 

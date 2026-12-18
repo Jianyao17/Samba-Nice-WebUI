@@ -8,7 +8,6 @@ from pydantic import ValidationError
 from nicegui import ui
 
 from src.config import settings
-from src.core.deployment import ProfileCapabilities
 from src.core.models import ShareConfig
 from src.core.security import is_path_safe
 from src.samba.parser import sanitize_share_name
@@ -16,7 +15,6 @@ from src.samba.backend import SambaBackend
 from src.samba.user_backend import SambaUserBackend
 from src.samba.linux_user_backend import split_share_principals
 from src.storage.dir_manager import StorageDirectoryManager
-from src.ui.layout import resolve_capabilities
 from src.ui.shares.directory_tree import DirectoryTree
 from src.ui.dialog_utils import submit_on_enter
 
@@ -121,7 +119,7 @@ def _build_principal_options(
             options.update(user.username for user in user_backend.list_users())
             options.update(f"@{group.name}" for group in user_backend.list_groups())
         except Exception:
-            # User management may be unavailable on hosts without Samba tooling
+            # Account lookup failures must not block editing stored principals
             pass
 
     # Keep existing principals selectable even if they no longer exist
@@ -129,68 +127,14 @@ def _build_principal_options(
     return sorted(options)
 
 
-_ACCESS_HELPER_HOST = (
-    "Pick Samba users or @groups. Multiple selections are stored as a "
-    "comma-separated list."
+_ACCESS_HELPER_TEXT = (
+    "Pick Samba users or @groups. Samba writes files as root, so use these "
+    "lists to control access. Multiple selections are stored as a comma-separated list."
 )
-_ACCESS_HELPER_DOCKER = (
-    "Enter Samba users or @groups. Samba accounts are managed on the host with "
-    "standard Linux/Samba tools rather than through the WebUI. Multiple entries "
-    "are stored as a comma-separated list."
-)
-_DELETE_CONFIRM_HOST = (
+_DELETE_CONFIRM_TEXT = (
     "This removes the share configuration and reloads Samba. "
     "Files in the target folder are NOT deleted."
 )
-_DELETE_CONFIRM_DOCKER = (
-    "This removes the share configuration and saves it for host-side reload. "
-    "Files in the target folder are NOT deleted."
-)
-
-
-def share_access_helper_text(capabilities: ProfileCapabilities) -> str:
-    """
-    Return the access-field guidance for the active deployment profile.
-    """
-    if capabilities.config_writer_only:
-        return _ACCESS_HELPER_DOCKER
-    return _ACCESS_HELPER_HOST
-
-
-def build_principal_options(
-    user_backend: Optional[SambaUserBackend],
-    current_values: list[str],
-    capabilities: ProfileCapabilities,
-) -> list[str]:
-    """
-    Build principal chip suggestions while keeping stored values selectable.
-    """
-    effective_backend = user_backend if capabilities.user_management else None
-    return _build_principal_options(effective_backend, current_values)
-
-
-def delete_confirmation_text(capabilities: ProfileCapabilities) -> str:
-    """
-    Return the delete confirmation wording for the active deployment profile.
-    """
-    if capabilities.config_writer_only:
-        return _DELETE_CONFIRM_DOCKER
-    return _DELETE_CONFIRM_HOST
-
-
-def delete_success_message(
-    share_name: str,
-    capabilities: ProfileCapabilities,
-) -> str:
-    """
-    Return the delete success notification for the active deployment profile.
-    """
-    if capabilities.config_writer_only:
-        return (
-            f"Share '{share_name}' deleted; configuration saved for "
-            "host-side reload."
-        )
-    return f"Share '{share_name}' deleted successfully."
 
 
 def open_share_dialog(
@@ -199,10 +143,8 @@ def open_share_dialog(
     dir_manager: StorageDirectoryManager,
     on_saved: Callable,
     user_backend: Optional[SambaUserBackend] = None,
-    capabilities: ProfileCapabilities | None = None,
 ) -> None:
     """Open the share editor for creation or editing/renaming."""
-    resolved = resolve_capabilities(backend, capabilities)
     is_edit = share is not None
     original_name = share.name if share is not None else None
     dialog = ui.dialog().props("persistent")
@@ -323,10 +265,9 @@ def open_share_dialog(
             initial_write_list = (
                 split_share_principals(share.write_list) if is_edit else []
             )
-            principal_options = build_principal_options(
+            principal_options = _build_principal_options(
                 user_backend,
                 sorted(set(initial_valid_users + initial_write_list)),
-                resolved,
             )
 
             valid_users_input = ui.select(
@@ -345,7 +286,7 @@ def open_share_dialog(
                 with_input=True,
                 new_value_mode="add-unique",
             ).props("outlined dense use-chips").classes("w-full")
-            ui.label(share_access_helper_text(resolved)).classes(
+            ui.label(_ACCESS_HELPER_TEXT).classes(
                 "text-xs text-slate-400 -mt-2"
             )
 
@@ -457,10 +398,8 @@ def open_delete_dialog(
     share: ShareConfig,
     backend: SambaBackend,
     on_done: Callable,
-    capabilities: ProfileCapabilities | None = None,
 ) -> None:
     """Confirm and delete a share configuration."""
-    resolved = resolve_capabilities(backend, capabilities)
     dialog = ui.dialog()
 
     with dialog, ui.card().props("flat bordered").classes(
@@ -472,7 +411,7 @@ def open_delete_dialog(
                 "text-lg font-bold text-red-600 dark:text-red-400"
             )
 
-        ui.label(delete_confirmation_text(resolved)).classes(
+        ui.label(_DELETE_CONFIRM_TEXT).classes(
             "text-sm text-slate-500 mb-4"
         )
 
@@ -495,7 +434,7 @@ def open_delete_dialog(
                 return
 
             if success:
-                ui.notify(delete_success_message(share.name, resolved), type="positive")
+                ui.notify(f"Share '{share.name}' deleted successfully.", type="positive")
                 dialog.close()
                 on_done()
             else:
