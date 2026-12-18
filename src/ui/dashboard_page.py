@@ -1,117 +1,242 @@
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
 from nicegui import ui
 
 from src.config import settings
+from src.core.deployment import ProfileCapabilities
+from src.core.models import ServerStatus
 from src.samba.backend import SambaBackend
-from src.ui.layout import page_layout, render_page_header
+from src.ui.layout import page_layout, render_page_header, resolve_capabilities
 
 
-def create_dashboard_page(backend: SambaBackend):
-    with page_layout("Dashboard", backend, show_title=False) as authenticated:
+_MISSING_CONFIG_TEXT = "Not created yet"
+_UNKNOWN_CONFIG_TEXT = "Unknown"
+_CONFIG_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+_CARD_CLASSES = (
+    "w-full p-4 sm:p-5 rounded-xl border border-slate-200 dark:border-slate-700 "
+    "bg-white dark:bg-slate-900 shadow-sm flex flex-col justify-between hover:shadow transition-shadow"
+)
+_CARD_LABEL_CLASSES = (
+    "text-[11px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500"
+)
+_CARD_VALUE_CLASSES = (
+    "text-2xl font-bold text-slate-800 dark:text-slate-100 mt-2 mb-1 leading-none"
+)
+_CARD_FOOTER_CLASSES = (
+    "items-center gap-1.5 text-xs text-slate-400 pt-2.5 border-t "
+    "border-slate-100 dark:border-slate-800 w-full mt-2"
+)
+
+
+@dataclass(frozen=True)
+class ConfigurationStatus:
+    """
+    Docker-profile view of the managed include configuration file.
+    """
+
+    file_name: str
+    file_path: str
+    exists: bool
+    modified_display: str
+
+
+def build_config_status(include_conf_path: Path | None = None) -> ConfigurationStatus:
+    """
+    Build configuration file status without touching a Samba daemon.
+    """
+    path = Path(include_conf_path) if include_conf_path is not None else settings.samba_include_conf_path
+    try:
+        modified_at = path.stat().st_mtime
+    except FileNotFoundError:
+        exists = False
+        modified_display = _MISSING_CONFIG_TEXT
+    except OSError:
+        exists = False
+        modified_display = _UNKNOWN_CONFIG_TEXT
+    else:
+        exists = True
+        modified_display = datetime.fromtimestamp(modified_at).strftime(
+            _CONFIG_TIME_FORMAT
+        )
+
+    return ConfigurationStatus(
+        file_name=path.name,
+        file_path=str(path),
+        exists=exists,
+        modified_display=modified_display,
+    )
+
+
+def dashboard_description(capabilities: ProfileCapabilities) -> str:
+    """
+    Return the dashboard subtitle for the active deployment profile.
+    """
+    if capabilities.daemon_control:
+        return "Overview of Samba daemon status, active network shares, and storage roots."
+    return "Overview of configuration management status, active network shares, and storage roots."
+
+
+def _render_metric_card(
+    label: str,
+    icon: str,
+    icon_classes: str,
+    value: str,
+    *,
+    footer_icon: str,
+    footer_text: str,
+    value_classes: str = _CARD_VALUE_CLASSES,
+    footer_icon_classes: str = "text-slate-400 shrink-0",
+    footer_text_classes: str = "font-mono text-slate-500 dark:text-slate-400",
+    truncate_footer: bool = False,
+    footer_tooltip: str | None = None,
+) -> None:
+    """
+    Render one dashboard metric card in the shared visual style.
+    """
+    with ui.card().props("flat bordered").classes(_CARD_CLASSES):
+        with ui.row().classes("items-center justify-between w-full"):
+            ui.label(label).classes(_CARD_LABEL_CLASSES)
+            with ui.element("div").classes(
+                "w-8 h-8 rounded-lg flex items-center justify-center " + icon_classes
+            ):
+                ui.icon(icon, size="1.2rem")
+
+        ui.label(value).classes(value_classes)
+
+        footer_classes = _CARD_FOOTER_CLASSES + (" truncate" if truncate_footer else "")
+        with ui.row().classes(footer_classes):
+            ui.icon(footer_icon, size="0.95rem").classes(footer_icon_classes)
+            footer_label = ui.label(footer_text).classes(footer_text_classes)
+            if footer_tooltip:
+                footer_label.tooltip(footer_tooltip)
+
+
+def _render_host_daemon_card(status: ServerStatus) -> None:
+    """
+    Render the host-profile Samba daemon status card.
+    """
+    with ui.card().props("flat bordered").classes(_CARD_CLASSES):
+        with ui.row().classes("items-center justify-between w-full"):
+            ui.label("Daemon Status").classes(_CARD_LABEL_CLASSES)
+            with ui.element("div").classes(
+                "w-8 h-8 rounded-lg flex items-center justify-center "
+                + (
+                    "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400"
+                    if status.is_running
+                    else "bg-red-50 dark:bg-red-950/40 text-red-500"
+                )
+            ):
+                ui.icon("dns", size="1.2rem")
+
+        with ui.row().classes("items-center gap-2 mt-2 mb-1"):
+            if status.is_running:
+                ui.element("div").classes("w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse")
+                ui.label("Running").classes("text-2xl font-bold text-emerald-600 dark:text-emerald-400 leading-none")
+            else:
+                ui.element("div").classes("w-2.5 h-2.5 rounded-full bg-red-500")
+                ui.label("Stopped").classes("text-2xl font-bold text-red-500 leading-none")
+
+        with ui.row().classes(_CARD_FOOTER_CLASSES):
+            ui.icon("tag", size="0.95rem").classes("text-slate-400 shrink-0")
+            ui.label(f"PID: {status.pid or 'N/A'}").classes("font-mono text-slate-500 dark:text-slate-400")
+
+
+def create_dashboard_page(
+    backend: SambaBackend,
+    capabilities: ProfileCapabilities | None = None,
+):
+    resolved = resolve_capabilities(backend, capabilities)
+
+    with page_layout(
+        "Dashboard",
+        backend,
+        show_title=False,
+        capabilities=resolved,
+    ) as authenticated:
         if not authenticated:
             return
 
-        status = backend.get_status()
+        status = backend.get_status() if resolved.daemon_control else None
+        config_status = build_config_status() if not resolved.daemon_control else None
         shares = backend.list_shares()
 
-        render_page_header(
-            "Dashboard",
-            "Overview of Samba daemon status, active network shares, and storage roots.",
-        )
+        render_page_header("Dashboard", dashboard_description(resolved))
 
         # 1. Metric summary cards
         with ui.row().classes("w-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"):
-            # Daemon status card
-            with ui.card().props("flat bordered").classes(
-                "w-full p-4 sm:p-5 rounded-xl border border-slate-200 dark:border-slate-700 "
-                "bg-white dark:bg-slate-900 shadow-sm flex flex-col justify-between hover:shadow transition-shadow"
-            ):
-                with ui.row().classes("items-center justify-between w-full"):
-                    ui.label("Daemon Status").classes(
-                        "text-[11px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500"
-                    )
-                    with ui.element("div").classes(
-                        "w-8 h-8 rounded-lg flex items-center justify-center "
-                        + (
-                            "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400"
-                            if status.is_running
-                            else "bg-red-50 dark:bg-red-950/40 text-red-500"
-                        )
-                    ):
-                        ui.icon("dns", size="1.2rem")
-
-                with ui.row().classes("items-center gap-2 mt-2 mb-1"):
-                    if status.is_running:
-                        ui.element("div").classes("w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse")
-                        ui.label("Running").classes("text-2xl font-bold text-emerald-600 dark:text-emerald-400 leading-none")
-                    else:
-                        ui.element("div").classes("w-2.5 h-2.5 rounded-full bg-red-500")
-                        ui.label("Stopped").classes("text-2xl font-bold text-red-500 leading-none")
-
-                with ui.row().classes("items-center gap-1.5 text-xs text-slate-400 pt-2.5 border-t border-slate-100 dark:border-slate-800 w-full mt-2"):
-                    ui.icon("tag", size="0.95rem").classes("text-slate-400 shrink-0")
-                    ui.label(f"PID: {status.pid or 'N/A'}").classes("font-mono text-slate-500 dark:text-slate-400")
+            if resolved.daemon_control and status is not None:
+                _render_host_daemon_card(status)
+            else:
+                _render_metric_card(
+                    "Configuration File",
+                    "description",
+                    "bg-sky-50 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400",
+                    config_status.file_name,
+                    value_classes=_CARD_VALUE_CLASSES + " break-all",
+                    footer_icon="folder",
+                    footer_text=config_status.file_path,
+                    truncate_footer=True,
+                    footer_tooltip=config_status.file_path,
+                )
 
             # Active shares card
-            with ui.card().props("flat bordered").classes(
-                "w-full p-4 sm:p-5 rounded-xl border border-slate-200 dark:border-slate-700 "
-                "bg-white dark:bg-slate-900 shadow-sm flex flex-col justify-between hover:shadow transition-shadow"
-            ):
-                with ui.row().classes("items-center justify-between w-full"):
-                    ui.label("Total Shares").classes(
-                        "text-[11px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500"
-                    )
-                    with ui.element("div").classes(
-                        "w-8 h-8 rounded-lg flex items-center justify-center bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400"
-                    ):
-                        ui.icon("folder_shared", size="1.2rem")
-
-                ui.label(str(len(shares))).classes("text-2xl font-bold text-slate-800 dark:text-slate-100 mt-2 mb-1 leading-none")
-
-                with ui.row().classes("items-center gap-1.5 text-xs text-slate-400 pt-2.5 border-t border-slate-100 dark:border-slate-800 w-full mt-2 truncate"):
-                    ui.icon("description", size="0.95rem").classes("text-slate-400 shrink-0")
-                    ui.label(settings.samba_include_conf_path.name).classes("font-mono text-slate-500 dark:text-slate-400 truncate")
+            _render_metric_card(
+                "Total Shares",
+                "folder_shared",
+                "bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400",
+                str(len(shares)),
+                footer_icon="description",
+                footer_text=settings.samba_include_conf_path.name,
+                truncate_footer=True,
+            )
 
             # Storage roots card
-            roots_summary = ", ".join(settings.parsed_storage_roots) if settings.parsed_storage_roots else "None"
-            with ui.card().props("flat bordered").classes(
-                "w-full p-4 sm:p-5 rounded-xl border border-slate-200 dark:border-slate-700 "
-                "bg-white dark:bg-slate-900 shadow-sm flex flex-col justify-between hover:shadow transition-shadow"
-            ):
-                with ui.row().classes("items-center justify-between w-full"):
-                    ui.label("Storage Roots").classes(
-                        "text-[11px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500"
-                    )
-                    with ui.element("div").classes(
-                        "w-8 h-8 rounded-lg flex items-center justify-center bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400"
-                    ):
-                        ui.icon("inventory_2", size="1.2rem")
+            roots = settings.parsed_storage_roots
+            roots_summary = ", ".join(roots) if roots else "None"
+            _render_metric_card(
+                "Storage Roots",
+                "inventory_2",
+                "bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400",
+                str(len(roots)),
+                footer_icon="folder_open",
+                footer_text=roots_summary,
+                truncate_footer=True,
+                footer_tooltip=roots_summary,
+            )
 
-                ui.label(str(len(settings.parsed_storage_roots))).classes("text-2xl font-bold text-slate-800 dark:text-slate-100 mt-2 mb-1 leading-none")
-
-                with ui.row().classes("items-center gap-1.5 text-xs text-slate-400 pt-2.5 border-t border-slate-100 dark:border-slate-800 w-full mt-2 truncate"):
-                    ui.icon("folder_open", size="0.95rem").classes("text-slate-400 shrink-0")
-                    ui.label(roots_summary).classes("font-mono text-slate-500 dark:text-slate-400 truncate").tooltip(roots_summary)
-
-            # Last reload card
-            with ui.card().props("flat bordered").classes(
-                "w-full p-4 sm:p-5 rounded-xl border border-slate-200 dark:border-slate-700 "
-                "bg-white dark:bg-slate-900 shadow-sm flex flex-col justify-between hover:shadow transition-shadow"
-            ):
-                with ui.row().classes("items-center justify-between w-full"):
-                    ui.label("Last Reload").classes(
-                        "text-[11px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500"
-                    )
-                    with ui.element("div").classes(
-                        "w-8 h-8 rounded-lg flex items-center justify-center bg-violet-50 dark:bg-violet-950/40 text-violet-600 dark:text-violet-400"
-                    ):
-                        ui.icon("sync", size="1.2rem")
-
+            if resolved.daemon_control and status is not None:
                 reload_str = status.last_reloaded_at.strftime("%H:%M:%S") if status.last_reloaded_at else "Never"
-                ui.label(reload_str).classes("text-2xl font-bold text-slate-800 dark:text-slate-100 mt-2 mb-1 leading-none")
+                _render_metric_card(
+                    "Last Reload",
+                    "sync",
+                    "bg-violet-50 dark:bg-violet-950/40 text-violet-600 dark:text-violet-400",
+                    reload_str,
+                    footer_icon="bolt",
+                    footer_text="Via SIGHUP reload",
+                    footer_icon_classes="text-emerald-500 shrink-0",
+                    footer_text_classes="text-slate-500 dark:text-slate-400",
+                )
+            else:
+                _render_metric_card(
+                    "Last Modified",
+                    "schedule",
+                    "bg-violet-50 dark:bg-violet-950/40 text-violet-600 dark:text-violet-400",
+                    config_status.modified_display,
+                    value_classes="text-lg font-bold text-slate-800 dark:text-slate-100 mt-2 mb-1 leading-none break-all",
+                    footer_icon="auto_mode",
+                    footer_text="Host applies changes automatically",
+                    footer_icon_classes="text-emerald-500 shrink-0",
+                    footer_text_classes="text-slate-500 dark:text-slate-400",
+                )
 
-                with ui.row().classes("items-center gap-1.5 text-xs text-slate-400 pt-2.5 border-t border-slate-100 dark:border-slate-800 w-full mt-2"):
-                    ui.icon("bolt", size="0.95rem").classes("text-emerald-500 shrink-0")
-                    ui.label("Via SIGHUP reload").classes("text-slate-500 dark:text-slate-400")
+        shares_heading = (
+            "Active Samba Shares"
+            if resolved.daemon_control
+            else "Configured Samba Shares"
+        )
 
         # 2. Shares quick overview table
         with ui.card().props("flat bordered").classes(
@@ -124,7 +249,7 @@ def create_dashboard_page(backend: SambaBackend):
             ):
                 with ui.row().classes("items-center gap-2.5"):
                     ui.icon("folder_shared", size="1.35rem").classes("text-blue-600 dark:text-blue-400 shrink-0")
-                    ui.label("Active Samba Shares").classes("text-base font-bold text-slate-800 dark:text-slate-100")
+                    ui.label(shares_heading).classes("text-base font-bold text-slate-800 dark:text-slate-100")
                     ui.badge(str(len(shares)), color="primary").props("rounded").classes("text-xs font-semibold px-2 py-0.5")
 
                 ui.button(

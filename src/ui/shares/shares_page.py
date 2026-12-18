@@ -6,6 +6,7 @@ import socket
 from nicegui import ui
 
 from src.config import settings
+from src.core.deployment import ProfileCapabilities
 from src.core.smb_address import (
     build_smb_uri,
     build_unc_path,
@@ -14,7 +15,7 @@ from src.core.smb_address import (
 from src.samba.backend import SambaBackend
 from src.samba.user_backend import SambaUserBackend
 from src.storage.dir_manager import StorageDirectoryManager
-from src.ui.layout import page_layout, render_page_header
+from src.ui.layout import page_layout, render_page_header, resolve_capabilities
 from src.ui.shares.shares_components import (
     render_empty_state,
     render_share_card,
@@ -44,12 +45,39 @@ def _resolve_smb_host() -> str:
         return "localhost"
 
 
+def shares_page_description(
+    capabilities: ProfileCapabilities,
+    include_name: str,
+) -> str:
+    """
+    Build the shares page description for the active deployment profile.
+    """
+    apply_text = (
+        "Changes are validated and saved for host-side reload."
+        if capabilities.config_writer_only
+        else "Changes are validated and applied immediately."
+    )
+    return (
+        f"Configure and manage Samba shares stored in {include_name}. "
+        f"{apply_text}"
+    )
+
+
 def create_shares_page(
     backend: SambaBackend,
     dir_manager: StorageDirectoryManager,
     user_backend: SambaUserBackend | None = None,
+    capabilities: ProfileCapabilities | None = None,
 ):
-    with page_layout("Share Configurations", backend, show_title=False) as authenticated:
+    resolved = resolve_capabilities(backend, capabilities)
+    effective_user_backend = user_backend if resolved.user_management else None
+
+    with page_layout(
+        "Share Configurations",
+        backend,
+        show_title=False,
+        capabilities=resolved,
+    ) as authenticated:
         if not authenticated:
             return
 
@@ -61,14 +89,20 @@ def create_shares_page(
             # 2. Page header with live share count and the primary action
             count_label = render_page_header(
                 "Share Configurations",
-                f"Configure and manage Samba shares stored in "
-                f"{settings.samba_include_conf_path.name}. Changes are validated "
-                f"and applied immediately.",
+                shares_page_description(
+                    resolved,
+                    settings.samba_include_conf_path.name,
+                ),
                 count=True,
                 action_label="Add Share",
                 action_icon="add",
                 on_action=lambda: open_share_dialog(
-                    None, backend, dir_manager, refresh_shares, user_backend
+                    None,
+                    backend,
+                    dir_manager,
+                    refresh_shares,
+                    effective_user_backend,
+                    capabilities=resolved,
                 ),
             )
 
@@ -84,7 +118,12 @@ def create_shares_page(
                 if not shares:
                     render_empty_state(
                         lambda: open_share_dialog(
-                            None, backend, dir_manager, refresh_shares, user_backend
+                            None,
+                            backend,
+                            dir_manager,
+                            refresh_shares,
+                            effective_user_backend,
+                            capabilities=resolved,
                         )
                     )
                     return
@@ -101,10 +140,18 @@ def create_shares_page(
                         smb_uri,
                         unc_path,
                         on_edit=lambda selected: open_share_dialog(
-                            selected, backend, dir_manager, refresh_shares, user_backend
+                            selected,
+                            backend,
+                            dir_manager,
+                            refresh_shares,
+                            effective_user_backend,
+                            capabilities=resolved,
                         ),
                         on_delete=lambda selected: open_delete_dialog(
-                            selected, backend, refresh_shares
+                            selected,
+                            backend,
+                            refresh_shares,
+                            capabilities=resolved,
                         ),
                     )
 
