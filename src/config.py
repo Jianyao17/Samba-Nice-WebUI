@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
 from typing import Any, Union
-from pydantic import field_validator
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from src.core.deployment import DeploymentProfile
 
 
 class Settings(BaseSettings):
@@ -23,8 +25,12 @@ class Settings(BaseSettings):
     webui_admin_password: str = "adminpassword"
     webui_secret_key: str = "change-this-secret-key-in-production"
     webui_auto_reload: bool = False
+    deployment_profile: DeploymentProfile = Field(
+        default=DeploymentProfile.HOST,
+        validation_alias="SAMBA_DEPLOYMENT_PROFILE",
+    )
 
-    # 2. Samba paths — only the dedicated include file is managed by this app.
+    # 2. Samba paths - only the dedicated include file is managed by this app.
     #    The primary smb.conf is NEVER read or written; the user must add one
     #    'include = <path>' directive to it pointing at this file.
     samba_include_conf_path: Path = Path("/etc/samba/smb.webui.conf")
