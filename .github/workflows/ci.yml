@@ -8,7 +8,6 @@ on:
       - "scripts/**"
       - "packaging/**"
       - "Dockerfile"
-      - "Dockerfile.test"
       - "docker-compose*.yml"
       - "pyproject.toml"
       - "uv.lock"
@@ -21,7 +20,6 @@ on:
       - "scripts/**"
       - "packaging/**"
       - "Dockerfile"
-      - "Dockerfile.test"
       - "docker-compose*.yml"
       - "pyproject.toml"
       - "uv.lock"
@@ -55,10 +53,16 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build test image
-        run: docker build -f Dockerfile.test -t samba-nice-test .
+        run: docker build --target test -t samba-nice-test .
 
       - name: Run integration tests against real smbd
         run: docker run --rm samba-nice-test
+
+      - name: Build production image
+        run: docker build -t samba-nice-prod .
+
+      - name: Check production entrypoint and Samba config
+        run: docker run --rm samba-nice-prod testparm -s
 
   installer-checks:
     name: Installer & service unit checks
@@ -71,12 +75,19 @@ jobs:
           bash -n scripts/setup.sh
           bash -n scripts/build-bundle.sh
           bash -n scripts/tests/test-bundle.sh
+          bash -n scripts/container-init.sh
+          bash -n scripts/docker-entrypoint.sh
 
       - name: Run shellcheck
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
-          shellcheck scripts/setup.sh scripts/build-bundle.sh scripts/tests/test-bundle.sh
+          shellcheck \
+            scripts/setup.sh \
+            scripts/build-bundle.sh \
+            scripts/tests/test-bundle.sh \
+            scripts/container-init.sh \
+            scripts/docker-entrypoint.sh
 
       - name: Verify systemd service unit
         run: |
