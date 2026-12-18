@@ -15,20 +15,18 @@
 
 ---
 
-Samba-Nice-WebUI lets you create, edit, and organize Samba shares from a clean browser UI instead of hand-editing `smb.conf`. It is written in Python with [NiceGUI](https://nicegui.io/) for the interface and [Pydantic](https://docs.pydantic.dev/) for typed configuration, and can be installed as a recommended **Host install** on a Linux host or deployed with Docker as a reduced configuration-writer option.
+Samba-Nice-WebUI lets you create, edit, and organize Samba shares from a clean browser UI instead of hand-editing `smb.conf`. It is written in Python with [NiceGUI](https://nicegui.io/) for the interface and [Pydantic](https://docs.pydantic.dev/) for typed configuration. Install it as a **Host install** on a Linux host or run the all-in-one Docker container; both provide the same complete feature set.
 
 ## ✨ Features
 
-- **Deployment Profiles** – `host` (default) exposes the complete feature set; `docker` is a reduced configuration writer limited to shares, storage, and configuration history.
-- **Dashboard** – The Host profile shows real-time Samba daemon status, PID, last reload, and a manual reload action. The Docker profile shows configuration status (managed include file and last write time) with a note that the host applies changes.
+- **Dashboard** – Shows real-time Samba daemon status, PID, last reload time, and the managed share count.
 - **Share Management** – Create, edit, rename, and delete shares, with duplicate-name protection.
 - **Directory Picker** – Browse a lazy, expandable folder tree to choose a share path inside your allowed storage roots.
 - **Storage Explorer** – Browse and create folders in list or icon view, with one panel per storage root.
-- **User & Group Management** – Available in the Host profile: create Samba accounts, change passwords, enable/disable users, and manage Unix groups used by share access lists.
+- **User & Group Management** – Create Samba accounts, change passwords, enable/disable users, and manage Unix groups used by share access lists.
 - **SMB Access Address** – Every share shows a copyable `smb://` address (and a Windows UNC path when applicable).
-- **Safe Config Handling** – All shares live in one dedicated include file, so your main `smb.conf` is never touched. Every change is validated with `testparm` before it is applied.
+- **Safe Config Handling** – All shares live in one dedicated include file, so your main `smb.conf` is never edited by the WebUI. Every change is validated with `testparm` before it is applied.
 - **Change History & Undo** – A linear history with field-level diff previews and one-click undo.
-- **Zero-Downtime Reload** – In the Host profile, changes are applied by sending `SIGHUP` to `smbd`, so connected clients are not interrupted. In Docker, changes are saved atomically and a host-side watcher reloads Samba.
 
 ## 📸 Screenshots
 
@@ -40,140 +38,85 @@ Samba-Nice-WebUI lets you create, edit, and organize Samba shares from a clean b
 
 ## 🚀 Installation
 
-### Option A: Host Install (Recommended) (Debian 12/13 & Ubuntu 22.04/24.04, x86_64)
+### Host Install
 
-The Host install is the primary, fully featured installation path. The setup script downloads a self-contained bundle (portable Python 3.12 plus locked dependencies), installs it under `/opt/samba-nice-webui`, creates a hardened systemd service, and optionally adds the managed include line to `/etc/samba/smb.conf`. It runs the WebUI with the `host` deployment profile, so shares, storage, history, user/group management, daemon status, and manual reload are all available. The host needs no Python, pip, uv, or compiler.
-
-The generated `/etc/samba-nice-webui/webui.env` includes `SAMBA_DEPLOYMENT_PROFILE=host`. Existing env files without that setting default to `host`, so upgrades keep the full feature set.
+For Debian 12/13 or Ubuntu 22.04/24.04 (x86_64). The installer prepares the bundle, systemd service, Samba/account packages, and the managed include line; the host needs no Python, pip, or uv.
 
 ```bash
 curl -fsSL https://jianyao17.github.io/Samba-Nice-WebUI/setup.sh | sudo bash
 ```
 
-The installer is served from GitHub Pages, so the URL path is case-sensitive. It resolves the latest release itself, which makes the same command work for install, update, and rollback (`--version <tag>`).
-
-On first install it asks three questions: admin username (`admin`), admin password (blank generates one), and allowed storage roots (`/mnt`). For unattended installs:
+Unattended install:
 
 ```bash
 curl -fsSL https://jianyao17.github.io/Samba-Nice-WebUI/setup.sh \
-  | sudo bash -s -- \
-      --non-interactive \
-      --admin-user admin \
-      --admin-password "secret" \
-      --allowed-roots /mnt/data,/mnt/media
+  | sudo bash -s -- --non-interactive --admin-user admin \
+      --admin-password "secret" --allowed-roots /mnt/data,/mnt/media
 ```
 
-**Managing the installation:**
-- **Update or roll back:** re-run the setup script without arguments, or with `--version <tag>`. Configuration, `/etc/samba/smb.webui.conf`, backups, and storage data are preserved.
-- **Change storage roots:** re-run with `--allowed-roots ...`; only `ALLOWED_STORAGE_ROOTS`, the systemd drop-in, and the service restart change.
-- **Change password or port:** edit `/etc/samba-nice-webui/webui.env` (mode `0600`) and run `sudo systemctl restart samba-nice-webui`.
-- **Uninstall:** re-run with `--uninstall` to keep shares, backups, and configuration, or add `--purge` to also remove WebUI config, backups, and the include line. Storage directories are never deleted.
-- **Preview changes:** `--dry-run` prints the planned actions without modifying the system.
-- **Get help:** `--help` lists every supported flag.
+Common commands:
+- Update or roll back: rerun the installer, optionally with `--version <tag>`.
+- Change storage roots: rerun with `--allowed-roots ...`.
+- Uninstall: `--uninstall` keeps data; `--purge` removes WebUI state.
+- Help or preview: `--help`, `--dry-run`.
 
-> **Default root & exposure:** `/mnt` is the default storage root, so the Storage page can browse and create folders anywhere under it; use `--allowed-roots` for a dedicated folder if `/mnt` holds unrelated data. Using `/` as a root is allowed but grants the service write access to the entire filesystem through `ReadWritePaths=/`, which defeats `ProtectSystem=strict`. The service runs as root because it manages `/etc/samba` and reloads `smbd`, and is hardened with `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, and `NoNewPrivileges=yes`. Do not expose port 8080 to the internet over plain HTTP; use a LAN, VPN, or TLS reverse proxy.
+Default storage root is `/mnt`; use `--allowed-roots` for a dedicated folder. Manage the service with `systemctl status samba-nice-webui` and view logs with `journalctl -u samba-nice-webui -f`. Do not expose port 8080 to the internet without a VPN or TLS proxy.
 
-**Troubleshooting:** `systemctl status samba-nice-webui`, `journalctl -u samba-nice-webui -f`, and `testparm -s /etc/samba/smb.conf`.
+### Docker
 
-### Option B: Docker Compose (Reduced Configuration-Writer Deployment, All Linux Distributions)
+All-in-one container. The host needs Docker Engine, the Compose plugin, and Linux host networking; stop any host `smbd` first because the container binds ports `445` and `139` directly.
 
-The Docker deployment is a reduced configuration writer. It provides **share management, storage browsing, and configuration history only**:
-
-- User and group management is not available in the container, and the `/users` route is disabled.
-- Daemon status and manual reload controls are hidden. The container never reads a PID file and never signals `smbd`.
-- Saved changes are validated and written atomically to the managed include file; a host-side watcher applies them on the Linux host.
-
-**Requirements:** a Linux host with Samba (`smbd`) installed and running, plus Docker with the Compose plugin. No need to clone the repository.
-
-**1. Add the include line (one-time).** Open `/etc/samba/smb.conf` and add this line under `[global]`:
-
-```ini
-[global]
-   # ... your existing settings ...
-   include = /etc/samba/smb.webui.conf
+```bash
+sudo mkdir -p /srv/samba/{config,state,etc,data}
 ```
-
-The filename can be anything, as long as it matches `SAMBA_INCLUDE_CONF_PATH` below.
-
-This include file is fully managed by the WebUI: the app rewrites the whole file whenever a share is saved or deleted, so comments, hand-written sections, and custom formatting there are not preserved. Put manual Samba settings in a separate include file (for example `/etc/samba/smb.custom.conf`) and add another `include = ...` line for it.
-
-**2. Create a `docker-compose.yml`:**
 
 ```yaml
 services:
   samba-webui:
     image: ghcr.io/jianyao17/samba-nice-webui:latest
     container_name: samba-nice-webui
+    hostname: samba-nice-webui
     restart: unless-stopped
-    ports:
-      - "8082:8080"
+    network_mode: host
     environment:
-      - SAMBA_DEPLOYMENT_PROFILE=docker
       - WEBUI_ADMIN_USER=admin
       - WEBUI_ADMIN_PASSWORD=change-me
       - WEBUI_SECRET_KEY=change-me-to-a-long-random-string
-      - ALLOWED_STORAGE_ROOTS=/storage
-      - SAMBA_INCLUDE_CONF_PATH=/etc/samba/smb.webui.conf
-      - SAMBA_BACKUP_DIR=/etc/samba/.backups
-      # - SAMBA_SMB_HOST=nas.local
     volumes:
-      - /etc/samba:/etc/samba
-      - /srv/samba:/storage   # host folder that holds your shared data
+      - /srv/samba/config:/etc/samba
+      - /srv/samba/state:/var/lib/samba
+      - /srv/samba/etc:/etc
+      - /srv/samba/data:/storage
 ```
 
-Only the host Samba configuration directory and configured storage roots are mounted. The container does not need host identity files, the Samba run directory, host PID namespace sharing, or disabled security-module confinement.
-
-**3. Start it:**
+Start the container and open `http://<your-server-ip>:8080`:
 
 ```bash
 docker compose up -d
+docker compose logs -f
 ```
 
-Open `http://<your-server-ip>:8080` and sign in with the credentials you set.
+Set `WEBUI_PORT` to change the HTTP port (default `8080`). SMB clients use ports `445` and `139`.
 
-> **Note:** Change `WEBUI_ADMIN_PASSWORD` and `WEBUI_SECRET_KEY` before exposing the app to a network.
+The four mounts preserve state:
+- `/etc/samba`: Samba configuration, managed include file, and history.
+- `/var/lib/samba`: Samba passwords and server identity.
+- `/etc`: Unix accounts and container system files.
+- `/storage`: shared data.
 
-**4. Install the host-side Samba reload watcher.** The container only writes the managed include file; it never signals the host `smbd`. Samba must reload after the WebUI atomically replaces the include file, and after any direct edit of that file on the host. The repository ships example systemd units:
+On first start with an empty `/etc`, the container initializes it from `/opt/etc-default` and creates `smb.conf` with the managed include as the last `[global]` directive. Later starts preserve existing accounts and settings. Keep `hostname` stable so the Samba server identity persists. Back up `/etc/samba`, `/etc`, and `/var/lib/samba` together. Runtime `/var/run/samba` is not persisted.
 
-- `packaging/samba-nice-webui-reload.path` watches the managed include file (including atomic replacement).
-- `packaging/samba-nice-webui-reload.service` is a one-shot unit that runs `smbcontrol smbd reload-config`.
+The container runs as root with host networking and no privileged mode or Docker socket. Change the default credentials before exposing it. Replace `latest` with a version tag such as `1.1.0` to pin a release.
 
-Copy both units to `/etc/systemd/system/` and enable the path unit:
+## Users & Groups
 
-```bash
-sudo cp packaging/samba-nice-webui-reload.path packaging/samba-nice-webui-reload.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now samba-nice-webui-reload.path
-```
+The **Users** page manages Samba accounts and Unix groups used in share access lists. It creates no-login Unix accounts, sets passwords, enables or disables users, and manages group memberships. Samba accounts come from `pdbedit -L`; users without a Samba password do not appear. Users or groups referenced by an active share cannot be deleted, and system accounts and groups (GID below 1000) are protected.
 
-If you changed `SAMBA_INCLUDE_CONF_PATH` from the default, update the watched path in the `.path` unit to match. Check the watcher with:
+Host and Docker provide the same features: the Host installer supplies the required packages, while the Docker container manages its own `/etc` and `/var/lib/samba` mounts. Saving or deleting a share reloads `smbd` with `SIGHUP`; the dashboard and header show daemon status and a manual reload button.
 
-```bash
-systemctl status samba-nice-webui-reload.path
-journalctl -u 'samba-nice-webui-reload.*' -f
-```
+## File Ownership
 
-The watcher triggers `smbcontrol smbd reload-config` for both WebUI saves (atomic replacement) and direct host edits. Reload failures are recorded in the host journal; the container does not report a reload result because it cannot signal or inspect the host daemon.
-
-Image tags: `latest` follows the newest release, while a version tag such as
-`1.1.0` pins an exact release (the git tag is `v1.1.0`; the image tag drops the
-leading `v`). Pull a pinned version with
-`docker pull ghcr.io/jianyao17/samba-nice-webui:1.1.0`.
-
-> **Migrating from an older Docker Compose setup:** replace your Compose file with the reduced example above, remove host identity mounts, the Samba run-directory mount, shared PID namespace settings, and security-module overrides, and install the host reload watcher. Share files, backups, and storage remain compatible.
-
-## 👥 User & Group Management
-
-The **Users** page is available in the **Host profile** only. It creates Samba accounts and Unix groups referenced by a share's `valid users`, `write list`, and `@groupname` rules. It creates no-login Unix accounts, sets or changes Samba passwords, enables/disables authentication, and manages group memberships. Users and groups still referenced by an active share cannot be deleted, and system accounts or groups (GID below 1000) are protected. The Groups section only lists groups with GID 1000 and above, so distribution groups such as `sudo`, `users`, or `www-data` never appear there.
-
-The page lists **Samba accounts** reported by `pdbedit -L`, not every Linux account. A Linux user becomes a Samba user only after it has a Samba password (`smbpasswd -a <user>`); accounts without one cannot authenticate and do not appear on the page. **Add User** creates a new no-login Unix account, so an existing Linux account still has to be registered with `smbpasswd -a` on the host.
-
-- **Host install:** the installer provides `smbpasswd` and `testparm` from `samba-common-bin`, `pdbedit` from `samba`, and `useradd`/`groupadd` from `passwd`; the systemd unit may write `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/gshadow`, `/etc/samba`, and `/var/lib/samba/private`.
-- **Docker:** user and group management is not available in the reduced Docker profile, and the container has no access to host credential databases. Manage accounts on the host with standard Linux/Samba tools such as `useradd`, `smbpasswd -a <user>`, `pdbedit`, and `groupadd`, then reference them in share `valid users`, `write list`, and `@groupname` rules. The share editor keeps **Valid Users** and **Write List** as free-text fields in Docker, with helper text noting that accounts are managed on the host. Use the Host install if you want WebUI-based user and group management.
-
-Disabling or deleting a user blocks new authentications; existing SMB sessions may stay connected until the client disconnects.
-
-**Reloading smbd:** in the Host profile, saving or deleting a share sends `SIGHUP` to the PID in `SAMBA_PID_FILE`, and the dashboard and header show live daemon status plus a manual reload button. In the Docker profile, the container is only a configuration writer: it does not read a PID file or signal the host daemon, and daemon status/reload controls are hidden. Install the host-side reload watcher described in Option B so `smbcontrol smbd reload-config` runs when the include file changes; the Docker dashboard shows the configuration status and last write time instead.
+Every managed share is written with `force user = root`. Conflicting `force user` options are replaced and other extra options are preserved. Samba `valid users`, `write list`, and guest settings remain the authorization boundary. Files created through Samba are owned by root on the host; in a rootful container, container root maps to host root. Access lists control share access, and direct access on the host may require `sudo`.
 
 ## ⚙️ Environment Variables
 
@@ -181,7 +124,6 @@ Settings are read from environment variables or a `.env` file (see [`.env.exampl
 
 | Variable | Default | Description |
 |---|---|---|
-| `SAMBA_DEPLOYMENT_PROFILE` | `host` | Deployment profile: `host` enables all features, `docker` is a reduced configuration writer (shares, storage, history) |
 | `WEBUI_HOST` | `0.0.0.0` | Interface the WebUI binds to |
 | `WEBUI_PORT` | `8080` | WebUI HTTP port |
 | `WEBUI_ADMIN_USER` | `admin` | Login username |
@@ -190,12 +132,10 @@ Settings are read from environment variables or a `.env` file (see [`.env.exampl
 | `WEBUI_AUTO_RELOAD` | `false` | Auto-reload on code changes (development only) |
 | `SAMBA_INCLUDE_CONF_PATH` | `/etc/samba/smb.webui.conf` | The only file this app reads and writes |
 | `SAMBA_BACKUP_DIR` | `/etc/samba/.backups` | Where configuration history is stored |
-| `SAMBA_PID_FILE` | `/var/run/samba/smbd.pid` | `smbd` PID file used for `SIGHUP` reload (host profile only) |
+| `SAMBA_PID_FILE` | `/var/run/samba/smbd.pid` | `smbd` PID file used for daemon status and `SIGHUP` reload |
 | `SAMBA_SMB_HOST` | *(empty)* | Hostname/IP shown in SMB addresses. Empty uses the browser's host |
 | `SAMBA_SMB_PORT` | `445` | SMB port shown in SMB addresses |
 | `ALLOWED_STORAGE_ROOTS` | `/storage` | Comma-separated folders the WebUI may browse or create in. Each root gets its own panel |
-
-> **Profile default:** if `SAMBA_DEPLOYMENT_PROFILE` is absent, the WebUI starts with the `host` profile, so existing Host install env files keep all features. Set `SAMBA_DEPLOYMENT_PROFILE=docker` explicitly for a reduced configuration-writer deployment.
 
 > **Migration note:** `SAMBA_BACKEND` was removed. Existing `SAMBA_BACKEND=mock`
 > entries are ignored; run the Docker stack instead.
@@ -209,7 +149,7 @@ git clone https://github.com/Jianyao17/Samba-Nice-WebUI.git
 cd Samba-Nice-WebUI
 ```
 
-The recommended development path is the Docker test stack, which runs a real `smbd` plus the WebUI in a self-contained container fully isolated from your host. The interactive WebUI runs with the `host` deployment profile against the container's own Samba daemon, identity database, and tools, so local development exercises the primary feature set. It works with Docker Desktop and needs no host `smb.conf` editing.
+The recommended development path is the Docker test stack, which runs a real `smbd` plus the full-feature WebUI in a self-contained container fully isolated from your host. It works with Docker Desktop and needs no host `smb.conf` editing.
 
 ```bash
 docker compose -f docker-compose.test.yml up --build --watch
@@ -220,7 +160,7 @@ docker compose -f docker-compose.test.yml up --build --watch
 
 To reset everything, run `docker compose -f docker-compose.test.yml down -v`.
 
-Running the app directly with `uv run python -m src.main` is supported only on Linux with `testparm` installed (for example with `sudo apt install samba-common-bin`). On Windows and macOS, use the test stack above.
+Running the app directly with `uv run python -m src.main` is supported only on Linux with the complete Samba and account toolset installed (for example `sudo apt install samba samba-common-bin passwd`). The process refuses to start if `smbd`, `testparm`, `smbpasswd`, `pdbedit`, `useradd`, `groupadd`, `usermod`, `gpasswd`, `userdel`, or `groupdel` is missing. On Windows and macOS, use the test stack above.
 
 ### Building & Testing the Release Bundle
 
@@ -242,16 +182,20 @@ Push a `v*` tag. CI tests the change, builds the bundle, creates the GitHub Rele
 uv run pytest -v
 
 # Full suite, including integration tests against a real smbd in a container
-docker build -f Dockerfile.test -t samba-nice-test .
+docker build --target test -t samba-nice-test .
 docker run --rm samba-nice-test
+
+# Build the production image
+docker build -t samba-nice-prod .
 ```
 
-## 🛡️ Security Model
+## Security
 
-- **No Docker socket and no `privileged` mode.** The Docker container runs with default capabilities and default security-module confinement, with no host process control or host identity file access.
-- **No shell injection.** Subprocess calls always use argument lists.
-- **Path traversal protection.** Browsing and folder creation are strictly limited to `ALLOWED_STORAGE_ROOTS`.
-- **Minimal write scope.** In the Docker profile, only the include file and the history directory are ever written. The Host install additionally manages system identity databases through its user/group tools.
+- Container runs as root with default capabilities, host networking, and default confinement; it needs no privileged mode, Docker socket, or host PID namespace.
+- Stop host Samba before starting the container; both bind ports `445` and `139`.
+- Subprocess calls use argument lists; storage browsing is limited to `ALLOWED_STORAGE_ROOTS`.
+- The WebUI writes only the managed include file and history; startup may create or update `smb.conf` to add the include. User and group tools manage local account databases.
+- Shares force root file ownership; Samba access lists control access. Back up `/etc/samba`, `/etc`, and `/var/lib/samba` together.
 
 ## 🕘 Configuration History
 
@@ -266,8 +210,9 @@ src/
 ├── core/          # Models, security, SMB address, diff, history manager
 ├── samba/         # Linux backend, parser, share operations
 ├── storage/       # Bounded directory manager
-└── ui/            # Pages: dashboard, shares, storage, history
-packaging/         # systemd service and host reload watcher units
+└── ui/            # Pages: dashboard, shares, storage, history, users
+packaging/         # systemd service unit and supervisor configuration
+scripts/           # installer, container initialization/entrypoint, and tests
 tests/             # Unit, integration, and shell tests
 ```
 
