@@ -181,16 +181,24 @@ Push a `v*` tag. CI tests the change, builds the bundle, creates the GitHub Rele
 ## 🧪 Running Tests
 
 ```bash
-# Unit and workflow tests (real-Samba tests are skipped automatically)
-uv run pytest -v
+# Fast unit tests
+uv run pytest -m unit -q
 
-# Full suite, including integration tests against a real smbd in a container
+# Shell installer tests (Linux hosts; skipped quickly on Windows)
+uv run pytest -m shell -v
+
+# Integration tests against a real smbd, only inside the Docker test image
 docker build --target test -t samba-nice-test .
+docker run --rm samba-nice-test pytest -m integration -v
+
+# Full suite inside the test container
 docker run --rm samba-nice-test
 
 # Build the production image
 docker build -t samba-nice-prod .
 ```
+
+Plain `uv run pytest` runs the unit and shell tests available on the host and skips integration tests outside the Docker test image. Integration tests create real Unix accounts inside the container, so they are gated to the test image and never touch a Linux host's Samba or account databases.
 
 ## 🔐 Security
 
