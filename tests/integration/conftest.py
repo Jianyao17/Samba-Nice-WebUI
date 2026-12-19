@@ -103,6 +103,25 @@ class SambaClient:
         result = self._smbclient(f"//127.0.0.1/{share}", "-c", f"put {local_file} {remote_name}")
         return result.returncode == 0
 
+    def auth_succeeds(self, share: str, username: str, password: str) -> bool:
+        """Return whether a user can list the given share with SMB authentication."""
+        result = subprocess.run(
+            [
+                "smbclient",
+                f"//127.0.0.1/{share}",
+                "-p",
+                str(self.port),
+                "-U",
+                f"{username}%{password}",
+                "-c",
+                "ls",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode == 0
+
     def wait_until(self, check, timeout: float = 10) -> bool:
         """Polling sampai kondisi terpenuhi; reload SIGHUP berjalan asinkron."""
         deadline = time.monotonic() + timeout

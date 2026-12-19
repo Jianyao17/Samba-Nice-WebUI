@@ -17,6 +17,8 @@ from src.samba.linux_user_backend import LinuxSambaUserBackend
 
 
 _REQUIRED_BINARIES = ("smbd", "smbclient", "smbpasswd", "pdbedit", "useradd", "groupadd")
+_MANAGED_USER_PREFIX = "webui_"
+_MANAGED_GROUP_PREFIXES = ("webui_", "webuig_")
 
 pytestmark = pytest.mark.skipif(
     any(shutil.which(binary) is None for binary in _REQUIRED_BINARIES)
@@ -27,14 +29,12 @@ pytestmark = pytest.mark.skipif(
 
 
 def _unique(prefix: str) -> str:
+    """Return a unique account or share name for one test."""
     return f"{prefix}{uuid.uuid4().hex[:8]}"
 
 
-def _write_text(path: Path, text: str) -> None:
-    path.write_text(text, encoding="utf-8")
-
-
 def _lines(path: Path) -> list[str]:
+    """Read a text file as a list of lines."""
     return path.read_text(encoding="utf-8").splitlines()
 
 
@@ -59,48 +59,27 @@ def identity_guard():
     before_users = {line.split(":", 1)[0] for line in passwd_before}
     for line in passwd_after:
         name = line.split(":", 1)[0]
-        if name.startswith("webui_") and name not in before_users:
+        if name.startswith(_MANAGED_USER_PREFIX) and name not in before_users:
             subprocess.run(["userdel", name], capture_output=True, check=False)
 
     before_groups = {line.split(":", 1)[0] for line in group_before}
     for line in group_after:
         name = line.split(":", 1)[0]
-        if name.startswith("webui_") and name not in before_groups:
+        if name.startswith(_MANAGED_GROUP_PREFIXES) and name not in before_groups:
             subprocess.run(["groupdel", name], capture_output=True, check=False)
 
 
 @pytest.fixture
 def user_backend(backend, samba_server):
+    """Build the Linux user backend against the isolated smbd configuration."""
     return LinuxSambaUserBackend(
         samba_backend=backend,
         samba_conf_path=samba_server.smb_conf,
     )
 
 
-def _auth_command(
-    port: int,
-    share: str,
-    username: str,
-    password: str,
-) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [
-            "smbclient",
-            f"//127.0.0.1/{share}",
-            "-p",
-            str(port),
-            "-U",
-            f"{username}%{password}",
-            "-c",
-            "ls",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
 def _share_for_user(name: str, path: str, principal: str) -> ShareConfig:
+    """Build a non-guest share gated to one user or group principal."""
     return ShareConfig(
         name=name,
         path=path,
@@ -112,55 +91,76 @@ def _share_for_user(name: str, path: str, principal: str) -> ShareConfig:
     )
 
 
-def test_created_user_can_authenticate_to_a_gated_share(
+# Test Case 01 - Created User Authenticates to a Gated Share
+#
+# Precondition:
+# 1. An isolated smbd daemon is running with an empty managed configuration
+# 2. The Linux user backend points at the isolated smbd configuration
+def test_01_user_create_new_user_authenticates_to_gated_share_succeeds(
     backend,
     user_backend,
     samba_server,
+    smb_client,
 ):
+    # Arrange
+    # Prepare unique names, a password, and the gated share configuration
     username = _unique("webui_")
     share_name = _unique("usershare_")
+    password = "Passw0rd!x"
+    share = _share_for_user(share_name, str(samba_server.storage), username)
 
-    assert user_backend.create_user(username, "Passw0rd!x").success
+    # Act
+    # Create the Samba user and save the gated share referencing it
+    assert user_backend.create_user(username, password).success
     try:
-        assert backend.save_share(
-            _share_for_user(share_name, str(samba_server.storage), username)
-        ).is_valid
+        assert backend.save_share(share).is_valid
+
+        # Assert
+        # The new user is listed and can authenticate to the gated share
         assert username in {
             user.username for user in user_backend.list_users()
         }
-
-        deadline_ok = False
-        for _ in range(50):
-            result = _auth_command(
-                samba_server.port, share_name, username, "Passw0rd!x"
-            )
-            if result.returncode == 0:
-                deadline_ok = True
-                break
-        assert deadline_ok, "new Samba user could not authenticate"
+        assert smb_client.wait_until(
+            lambda: smb_client.auth_succeeds(share_name, username, password)
+        ), "new Samba user could not authenticate"
     finally:
         backend.delete_share(share_name)
         assert user_backend.delete_user(username).success
 
+    # Assert
+    # The removed user no longer appears in the passwd file
     assert username not in Path("/etc/passwd").read_text(encoding="utf-8")
 
 
-def test_delete_user_is_blocked_while_referenced_by_a_share(
+# Test Case 02 - Deleting a User Is Blocked While Referenced by a Share
+#
+# Precondition:
+# 1. An isolated smbd daemon is running with an empty managed configuration
+# 2. The Linux user backend points at the isolated smbd configuration
+def test_02_user_delete_referenced_by_share_blocked_fails(
     backend,
     user_backend,
     samba_server,
 ):
+    # Arrange
+    # Prepare unique names, a password, and the gated share configuration
     username = _unique("webui_")
     share_name = _unique("usershare_")
+    password = "Passw0rd!x"
+    share = _share_for_user(share_name, str(samba_server.storage), username)
 
-    assert user_backend.create_user(username, "Passw0rd!x").success
+    # Act
+    # Create the user and save the share referencing it
+    assert user_backend.create_user(username, password).success
     try:
-        assert backend.save_share(
-            _share_for_user(share_name, str(samba_server.storage), username)
-        ).is_valid
+        assert backend.save_share(share).is_valid
 
+        # Act
+        # Attempt to delete the referenced user
         result = user_backend.delete_user(username)
 
+        # Assert
+        # Deletion is blocked, names the share, and keeps the system account
         assert result.success is False
         assert share_name in result.message
         assert username in Path("/etc/passwd").read_text(encoding="utf-8")
@@ -169,98 +169,112 @@ def test_delete_user_is_blocked_while_referenced_by_a_share(
         user_backend.delete_user(username)
 
 
-def test_password_change_invalidates_the_old_password(
+# Test Case 03 - Password Change New Password Accepted and Old Rejected
+#
+# Precondition:
+# 1. An isolated smbd daemon is running with an empty managed configuration
+# 2. The Linux user backend points at the isolated smbd configuration
+def test_03_password_change_new_password_accepted_old_rejected_succeeds(
     backend,
     user_backend,
     samba_server,
+    smb_client,
 ):
+    # Arrange
+    # Prepare unique names, old and new passwords, and the gated share configuration
     username = _unique("webui_")
     share_name = _unique("usershare_")
+    old_password = "OldPassw0rd!"
+    new_password = "NewPassw0rd!"
+    share = _share_for_user(share_name, str(samba_server.storage), username)
 
-    assert user_backend.create_user(username, "OldPassw0rd!").success
+    # Act
+    # Create the user, save the share, and change the password
+    assert user_backend.create_user(username, old_password).success
     try:
-        assert backend.save_share(
-            _share_for_user(share_name, str(samba_server.storage), username)
-        ).is_valid
-        assert user_backend.set_password(username, "NewPassw0rd!").success
+        assert backend.save_share(share).is_valid
+        assert user_backend.set_password(username, new_password).success
 
-        old_ok = False
-        new_ok = False
-        for _ in range(50):
-            old_result = _auth_command(
-                samba_server.port, share_name, username, "OldPassw0rd!"
-            )
-            new_result = _auth_command(
-                samba_server.port, share_name, username, "NewPassw0rd!"
-            )
-            if new_result.returncode == 0:
-                new_ok = True
-                old_ok = old_result.returncode == 0
-                break
-        assert new_ok, "new password was not accepted"
-        assert old_ok is False, "old password was still accepted"
+        # Assert
+        # The new password authenticates while the old password is rejected
+        assert smb_client.wait_until(
+            lambda: smb_client.auth_succeeds(share_name, username, new_password)
+            and not smb_client.auth_succeeds(share_name, username, old_password)
+        ), "new password was not accepted or old password stayed valid"
     finally:
         backend.delete_share(share_name)
         user_backend.delete_user(username)
 
 
-def test_disabled_user_cannot_authenticate(
+# Test Case 04 - Disabled User Cannot Authenticate
+#
+# Precondition:
+# 1. An isolated smbd daemon is running with an empty managed configuration
+# 2. The Linux user backend points at the isolated smbd configuration
+def test_04_user_disable_disabled_user_cannot_authenticate_succeeds(
     backend,
     user_backend,
     samba_server,
+    smb_client,
 ):
+    # Arrange
+    # Prepare unique names, a password, and the gated share configuration
     username = _unique("webui_")
     share_name = _unique("usershare_")
+    password = "Passw0rd!x"
+    share = _share_for_user(share_name, str(samba_server.storage), username)
 
-    assert user_backend.create_user(username, "Passw0rd!x").success
+    # Act
+    # Create the user, save the share, and disable the user
+    assert user_backend.create_user(username, password).success
     try:
-        assert backend.save_share(
-            _share_for_user(share_name, str(samba_server.storage), username)
-        ).is_valid
+        assert backend.save_share(share).is_valid
         assert user_backend.disable_user(username).success
 
-        authenticated = False
-        for _ in range(50):
-            result = _auth_command(
-                samba_server.port, share_name, username, "Passw0rd!x"
-            )
-            if result.returncode == 0:
-                authenticated = True
-                break
-            if "NT_STATUS_LOGON_FAILURE" in result.stderr:
-                break
-        assert authenticated is False
+        # Assert
+        # The disabled user can no longer authenticate to the share
+        assert smb_client.wait_until(
+            lambda: not smb_client.auth_succeeds(share_name, username, password)
+        ), "disabled user could still authenticate"
     finally:
         backend.delete_share(share_name)
         user_backend.delete_user(username)
 
 
-def test_group_principal_grants_access(
+# Test Case 05 - Group Principal Grants Access to a Gated Share
+#
+# Precondition:
+# 1. An isolated smbd daemon is running with an empty managed configuration
+# 2. The Linux user backend points at the isolated smbd configuration
+def test_05_group_access_group_principal_grants_share_access_succeeds(
     backend,
     user_backend,
     samba_server,
+    smb_client,
 ):
+    # Arrange
+    # Prepare unique user, group, and share names and the group-gated share
     username = _unique("webui_")
     group_name = _unique("webuig_")
     share_name = _unique("groupshare_")
+    password = "Passw0rd!x"
+    share = _share_for_user(
+        share_name, str(samba_server.storage), f"@{group_name}"
+    )
 
-    assert user_backend.create_user(username, "Passw0rd!x").success
+    # Act
+    # Create the user and group, add the user to the group, and save the share
+    assert user_backend.create_user(username, password).success
     try:
         assert user_backend.create_group(group_name).success
         assert user_backend.add_user_to_group(username, group_name).success
-        assert backend.save_share(
-            _share_for_user(share_name, str(samba_server.storage), f"@{group_name}")
-        ).is_valid
+        assert backend.save_share(share).is_valid
 
-        accessible = False
-        for _ in range(50):
-            result = _auth_command(
-                samba_server.port, share_name, username, "Passw0rd!x"
-            )
-            if result.returncode == 0:
-                accessible = True
-                break
-        assert accessible, "group member could not authenticate"
+        # Assert
+        # The group member can authenticate to the group-gated share
+        assert smb_client.wait_until(
+            lambda: smb_client.auth_succeeds(share_name, username, password)
+        ), "group member could not authenticate"
     finally:
         backend.delete_share(share_name)
         user_backend.remove_user_from_group(username, group_name)
@@ -268,22 +282,37 @@ def test_group_principal_grants_access(
         user_backend.delete_group(group_name)
 
 
-def test_identity_password_share_and_history_survive_restart(
+# Test Case 06 - Identity, Password, Share, and History Survive a Restart
+#
+# Precondition:
+# 1. An isolated smbd daemon is running with an empty managed configuration
+# 2. The Linux user backend points at the isolated smbd configuration
+# 3. A temporary directory provides the backup path and persisted state
+def test_06_restart_persisted_state_preserves_identity_share_history_succeeds(
     backend,
     user_backend,
     samba_server,
+    smb_client,
     tmp_path,
 ):
+    # Arrange
+    # Prepare unique names, a password, and the gated share configuration
     username = _unique("webui_")
     share_name = _unique("usershare_")
+    password = "PersistPassw0rd!"
+    share = _share_for_user(share_name, str(samba_server.storage), username)
 
-    assert user_backend.create_user(username, "PersistPassw0rd!").success
+    # Act
+    # Create the user and save the gated share
+    assert user_backend.create_user(username, password).success
     try:
-        assert backend.save_share(
-            _share_for_user(share_name, str(samba_server.storage), username)
-        ).is_valid
+        assert backend.save_share(share).is_valid
+
+        # Assert
+        # Saving the share records a backup snapshot
         assert any((tmp_path / "backups").iterdir())
 
+        # Act
         # Recreate the managers against the same persisted configuration and state
         backup_mgr = BackupManager(
             backup_dir=tmp_path / "backups",
@@ -299,17 +328,15 @@ def test_identity_password_share_and_history_survive_restart(
             samba_conf_path=samba_server.smb_conf,
         )
 
+        # Assert
+        # Identity, password, share, and backup history survive the restart
         assert recreated_backend.get_status().is_running is True
         assert recreated_backend.get_share(share_name).valid_users == username
         assert username in {
             user.username for user in recreated_user_backend.list_users()
         }
         assert backup_mgr.list_snapshots()
-
-        result = _auth_command(
-            samba_server.port, share_name, username, "PersistPassw0rd!"
-        )
-        assert result.returncode == 0
+        assert smb_client.auth_succeeds(share_name, username, password)
     finally:
         backend.delete_share(share_name)
         user_backend.delete_user(username)
