@@ -14,9 +14,9 @@ if [[ "${1:-}" == "--in-container" ]]; then
         exit 1
     fi
 
-    echo "Installing minimal runtime dependencies (samba-common-bin for testparm, curl)..."
+    echo "Installing runtime dependencies (samba, samba-common-bin, passwd, curl)..."
     apt-get update -qq
-    apt-get install -y -qq --no-install-recommends samba-common-bin curl
+    apt-get install -y -qq --no-install-recommends samba samba-common-bin passwd curl
 
     # Ensure system Python binaries are removed so PATH has no Python outside the bundle
     rm -f /usr/bin/python* /usr/local/bin/python*
