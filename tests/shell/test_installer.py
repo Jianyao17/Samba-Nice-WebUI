@@ -192,6 +192,8 @@ def test_argument_parsing_help():
         timeout=10,
     )
     assert res.returncode == 0
+    assert "Host Installer" in res.stdout
+    assert "Bare-Metal" not in res.stdout
     for flag in [
         "--version",
         "--admin-user",
@@ -678,6 +680,55 @@ def test_setup_env_file_updates_credentials_when_changed():
         assert "WEBUI_SECRET_KEY=keep-this-secret" in content
         backups = list(Path(env_dir).glob("webui.env.bak.*"))
         assert len(backups) == 1
+
+
+def test_setup_env_file_preserves_existing_settings():
+    """
+    Existing env files stay unchanged on rerun and updates keep unrelated settings.
+    """
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir).as_posix()
+        env_dir = f"{tmp_path}/etc/samba-nice-webui"
+        env_file = f"{env_dir}/webui.env"
+        os.makedirs(env_dir, exist_ok=True)
+        original = (
+            "WEBUI_ADMIN_USER=legacyadmin\n"
+            "WEBUI_ADMIN_PASSWORD=legacysecret\n"
+            "WEBUI_SECRET_KEY=legacy-secret\n"
+            "ALLOWED_STORAGE_ROOTS=/mnt/legacy\n"
+        )
+        Path(env_file).write_text(original)
+
+        code_rerun = f"""
+        ENV_DIR="{env_dir}"
+        ENV_FILE="{env_file}"
+        ADMIN_USER=""
+        ADMIN_PASSWORD=""
+        ALLOWED_ROOTS=""
+        VALIDATED_ROOTS_CSV="/mnt/legacy"
+        setup_env_file
+        """
+        res_rerun = run_bash_code(code_rerun)
+        assert res_rerun.returncode == 0
+        content1 = Path(env_file).read_text()
+        assert content1 == original
+        assert not list(Path(env_dir).glob("webui.env.bak.*"))
+
+        code_update = f"""
+        ENV_DIR="{env_dir}"
+        ENV_FILE="{env_file}"
+        ADMIN_USER=""
+        ADMIN_PASSWORD=""
+        ALLOWED_ROOTS="/mnt/updated"
+        VALIDATED_ROOTS_CSV="/mnt/updated"
+        setup_env_file
+        """
+        res_update = run_bash_code(code_update)
+        assert res_update.returncode == 0
+        content2 = Path(env_file).read_text()
+        assert "ALLOWED_STORAGE_ROOTS=/mnt/updated" in content2
+        assert "WEBUI_SECRET_KEY=legacy-secret" in content2
+        assert len(list(Path(env_dir).glob("webui.env.bak.*"))) == 1
 
 
 def test_uninstall_and_purge_file_preservation():

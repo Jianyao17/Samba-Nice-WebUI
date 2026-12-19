@@ -119,12 +119,22 @@ def _build_principal_options(
             options.update(user.username for user in user_backend.list_users())
             options.update(f"@{group.name}" for group in user_backend.list_groups())
         except Exception:
-            # User management may be unavailable on hosts without Samba tooling
+            # Account lookup failures must not block editing stored principals
             pass
 
     # Keep existing principals selectable even if they no longer exist
     options.update(current_values)
     return sorted(options)
+
+
+_ACCESS_HELPER_TEXT = (
+    "Pick Samba users or @groups. Samba writes files as root, so use these "
+    "lists to control access. Multiple selections are stored as a comma-separated list."
+)
+_DELETE_CONFIRM_TEXT = (
+    "This removes the share configuration and reloads Samba. "
+    "Files in the target folder are NOT deleted."
+)
 
 
 def open_share_dialog(
@@ -266,6 +276,7 @@ def open_share_dialog(
                 value=initial_valid_users,
                 multiple=True,
                 with_input=True,
+                new_value_mode="add-unique",
             ).props("outlined dense use-chips").classes("w-full")
             write_list_input = ui.select(
                 options=principal_options,
@@ -273,11 +284,11 @@ def open_share_dialog(
                 value=initial_write_list,
                 multiple=True,
                 with_input=True,
+                new_value_mode="add-unique",
             ).props("outlined dense use-chips").classes("w-full")
-            ui.label(
-                "Pick Samba users or @groups. Multiple selections are stored as a "
-                "comma-separated list."
-            ).classes("text-xs text-slate-400 -mt-2")
+            ui.label(_ACCESS_HELPER_TEXT).classes(
+                "text-xs text-slate-400 -mt-2"
+            )
 
             if is_edit:
                 ui.label(
@@ -400,10 +411,9 @@ def open_delete_dialog(
                 "text-lg font-bold text-red-600 dark:text-red-400"
             )
 
-        ui.label(
-            "This removes the share configuration and reloads Samba. "
-            "Files in the target folder are NOT deleted."
-        ).classes("text-sm text-slate-500 mb-4")
+        ui.label(_DELETE_CONFIRM_TEXT).classes(
+            "text-sm text-slate-500 mb-4"
+        )
 
         with ui.column().classes(
             "w-full gap-1 mb-4 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 "

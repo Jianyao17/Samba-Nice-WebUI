@@ -1,3 +1,5 @@
+import logging
+import re
 import subprocess
 
 import pytest
@@ -6,36 +8,43 @@ from src.core.models import ShareConfig, ValidationResult
 from src.samba.linux_backend import LinuxHostSambaBackend
 
 
+def _section(content: str, name: str) -> str:
+    """
+    Return the raw configuration block for one share section.
+    """
+    match = re.search(
+        rf"(?ims)^\[{re.escape(name)}\].*?(?=^\[|\Z)",
+        content,
+    )
+    assert match, f"Section [{name}] not found in:\n{content}"
+    return match.group(0)
+
+
 def test_backend_crud_lifecycle(linux_backend):
-    # 1. Verify initial status
     status = linux_backend.get_status()
     assert status.is_running is True
 
-    # 2. Add new share
     new_share = ShareConfig(
         name="finance",
         path="/storage/finance",
         comment="Finance records",
         read_only=True,
         browsable=True,
-        guest_ok=False
+        guest_ok=False,
     )
     result = linux_backend.save_share(new_share)
     assert result.is_valid is True
 
-    # 3. Retrieve share
     saved = linux_backend.get_share("finance")
     assert saved is not None
     assert saved.name == "finance"
     assert saved.path == "/storage/finance"
     assert saved.read_only is True
 
-    # 4. List all shares
     shares = linux_backend.list_shares()
     names = [s.name for s in shares]
     assert "finance" in names
 
-    # 5. Delete share
     deleted = linux_backend.delete_share("finance")
     assert deleted is True
 
@@ -43,7 +52,6 @@ def test_backend_crud_lifecycle(linux_backend):
 
 
 def test_delete_records_history_entry(linux_backend, backup_mgr):
-    # 1. Delete the seeded share and verify a new history entry is recorded
     previous_ids = {snapshot.snapshot_id for snapshot in backup_mgr.list_snapshots()}
     assert linux_backend.delete_share("public") is True
 
@@ -55,12 +63,10 @@ def test_delete_records_history_entry(linux_backend, backup_mgr):
 
 
 def test_undo_deleted_share_restores_it(linux_backend, backup_mgr):
-    # 1. Delete the seeded share
     assert linux_backend.delete_share("public") is True
     deletion_entry = backup_mgr.list_snapshots()[0]
     assert deletion_entry.description == "Deleted share 'public'"
 
-    # 2. Undo the deletion: share returns and the deletion entry disappears
     snapshot_count = len(backup_mgr.list_snapshots())
     assert backup_mgr.undo_change(deletion_entry.snapshot_id) is True
     assert linux_backend.get_share("public") is not None
@@ -71,7 +77,6 @@ def test_undo_deleted_share_restores_it(linux_backend, backup_mgr):
 
 
 def test_create_rejects_duplicate_name(linux_backend, backup_mgr):
-    # 1. The seeded 'public' share must not be overwritten by a new create
     before = {share.name: share for share in linux_backend.list_shares()}
     snapshot_count = len(backup_mgr.list_snapshots())
 
@@ -87,7 +92,6 @@ def test_create_rejects_duplicate_name(linux_backend, backup_mgr):
 
 
 def test_create_rejects_duplicate_name_case_insensitive(linux_backend):
-    # 1. Samba section names are treated case-insensitively
     result = linux_backend.save_share(
         ShareConfig(name="Public", path="/storage/other")
     )
@@ -98,7 +102,6 @@ def test_create_rejects_duplicate_name_case_insensitive(linux_backend):
 
 
 def test_update_with_original_name_keeps_single_entry(linux_backend):
-    # 1. Create a share, then update its fields through original_name
     assert linux_backend.save_share(
         ShareConfig(name="finance", path="/storage/finance", comment="Old")
     ).is_valid
@@ -115,7 +118,6 @@ def test_update_with_original_name_keeps_single_entry(linux_backend):
 
 
 def test_rename_share_preserves_configuration(linux_backend):
-    # 1. Create a share with non-default fields and custom options
     original = ShareConfig(
         name="finance",
         path="/storage/finance",
@@ -125,7 +127,6 @@ def test_rename_share_preserves_configuration(linux_backend):
     )
     assert linux_backend.save_share(original).is_valid
 
-    # 2. Rename it while preserving the path and advanced options
     renamed = ShareConfig(
         name="finance_2026",
         path="/storage/finance",
@@ -144,12 +145,14 @@ def test_rename_share_preserves_configuration(linux_backend):
     assert saved.comment == "Finance records 2026"
     assert saved.read_only is True
     assert saved.valid_users == "alice"
-    assert saved.extra_options == {"veto files": "/tmp/*"}
+    assert saved.extra_options == {
+        "force user": "root",
+        "veto files": "/tmp/*",
+    }
     assert linux_backend.get_share("public") is not None
 
 
 def test_rename_records_rename_history_entry(linux_backend, backup_mgr):
-    # 1. Create and rename a share, then inspect the newest history entry
     assert linux_backend.save_share(
         ShareConfig(name="finance", path="/storage/finance")
     ).is_valid
@@ -164,7 +167,6 @@ def test_rename_records_rename_history_entry(linux_backend, backup_mgr):
 
 
 def test_rename_rejects_collision_with_another_share(linux_backend):
-    # 1. Prepare two shares, then try to rename one onto the other's name
     assert linux_backend.save_share(
         ShareConfig(name="alpha", path="/storage/alpha")
     ).is_valid
@@ -184,7 +186,6 @@ def test_rename_rejects_collision_with_another_share(linux_backend):
 
 
 def test_update_unknown_original_name_fails(linux_backend):
-    # 1. A stale edit dialog must not silently create a new share
     result = linux_backend.save_share(
         ShareConfig(name="ghost", path="/storage/ghost"),
         original_name="missing",
@@ -197,7 +198,6 @@ def test_update_unknown_original_name_fails(linux_backend):
 
 @pytest.mark.parametrize("invalid_name", ["global", "homes", "printers", "   "])
 def test_rejects_invalid_or_reserved_share_names(linux_backend, backup_mgr, invalid_name):
-    # 1. Invalid names return a validation result instead of raising
     snapshot_count = len(backup_mgr.list_snapshots())
     result = linux_backend.save_share(
         ShareConfig(name=invalid_name, path="/storage/invalid")
@@ -208,7 +208,6 @@ def test_rejects_invalid_or_reserved_share_names(linux_backend, backup_mgr, inva
 
 
 def test_validate_config_accepts_testparm_success(monkeypatch, temp_workspace, backup_mgr):
-    # 1. A zero exit code from testparm marks the configuration as valid
     def fake_run(args, **kwargs):
         assert args[0] == "testparm"
         return subprocess.CompletedProcess(args, 0, "Loaded services file OK.", "")
@@ -227,7 +226,6 @@ def test_validate_config_accepts_testparm_success(monkeypatch, temp_workspace, b
 
 
 def test_validate_config_reports_testparm_failure(monkeypatch, temp_workspace, backup_mgr):
-    # 1. A non-zero exit code surfaces testparm's error output
     def fake_run(args, **kwargs):
         return subprocess.CompletedProcess(args, 1, "", "Error parsing parameter")
 
@@ -245,7 +243,6 @@ def test_validate_config_reports_testparm_failure(monkeypatch, temp_workspace, b
 
 
 def test_validate_config_reports_missing_testparm(monkeypatch, temp_workspace, backup_mgr):
-    # 1. A missing binary must fail validation instead of raising
     def fake_run(args, **kwargs):
         raise FileNotFoundError
 
@@ -263,10 +260,45 @@ def test_validate_config_reports_missing_testparm(monkeypatch, temp_workspace, b
 
 
 def test_get_status_reports_stopped_without_pid_file(temp_workspace, backup_mgr):
-    # 1. Without a PID file the daemon is reported as stopped
     backend = LinuxHostSambaBackend(
         include_conf_path=temp_workspace["include_conf_path"],
         pid_file=temp_workspace["root"] / "missing.pid",
+        backup_manager=backup_mgr,
+    )
+
+    status = backend.get_status()
+
+    assert status.is_running is False
+    assert status.pid is None
+
+
+def test_get_status_reports_stopped_for_malformed_pid(temp_workspace, backup_mgr):
+    pid_file = temp_workspace["root"] / "broken.pid"
+    pid_file.write_text("not-a-pid", encoding="utf-8")
+    backend = LinuxHostSambaBackend(
+        include_conf_path=temp_workspace["include_conf_path"],
+        pid_file=pid_file,
+        backup_manager=backup_mgr,
+    )
+
+    status = backend.get_status()
+
+    assert status.is_running is False
+    assert status.pid is None
+
+
+def test_get_status_reports_stopped_for_dead_process(
+    temp_workspace,
+    backup_mgr,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        "src.samba.linux_backend.os.kill",
+        lambda _pid, _signal: (_ for _ in ()).throw(ProcessLookupError()),
+    )
+    backend = LinuxHostSambaBackend(
+        include_conf_path=temp_workspace["include_conf_path"],
+        pid_file=temp_workspace["pid_file"],
         backup_manager=backup_mgr,
     )
 
@@ -282,12 +314,10 @@ def test_save_keeps_configuration_when_validation_fails(
     temp_workspace,
     monkeypatch,
 ):
-    # 1. Snapshot the configuration and history before the rejected save
     include_conf = temp_workspace["include_conf_path"]
     before_content = include_conf.read_text(encoding="utf-8")
     snapshot_count = len(backup_mgr.list_snapshots())
 
-    # 2. Reject the configuration at the validation boundary
     monkeypatch.setattr(
         linux_backend,
         "validate_config",
@@ -298,7 +328,6 @@ def test_save_keeps_configuration_when_validation_fails(
         ShareConfig(name="broken", path="/storage/broken")
     )
 
-    # 3. Nothing may be written, snapshotted, or left behind as a temp file
     assert result.is_valid is False
     assert result.message == "Error parsing parameter"
     assert include_conf.read_text(encoding="utf-8") == before_content
@@ -307,8 +336,95 @@ def test_save_keeps_configuration_when_validation_fails(
     assert not include_conf.with_name(f".tmp_{include_conf.name}").exists()
 
 
+def test_delete_keeps_configuration_when_validation_fails(
+    linux_backend,
+    backup_mgr,
+    temp_workspace,
+    monkeypatch,
+):
+    include_conf = temp_workspace["include_conf_path"]
+    before_content = include_conf.read_text(encoding="utf-8")
+    snapshot_count = len(backup_mgr.list_snapshots())
+
+    monkeypatch.setattr(
+        linux_backend,
+        "validate_config",
+        lambda _path: ValidationResult(is_valid=False, message="Error parsing parameter"),
+    )
+
+    assert linux_backend.delete_share("public") is False
+    assert include_conf.read_text(encoding="utf-8") == before_content
+    assert linux_backend.get_share("public") is not None
+    assert len(backup_mgr.list_snapshots()) == snapshot_count
+    assert not include_conf.with_name(f".tmp_{include_conf.name}").exists()
+
+
+def test_save_serializes_force_user_root(linux_backend, temp_workspace):
+    assert linux_backend.save_share(
+        ShareConfig(name="finance", path="/storage/finance")
+    ).is_valid
+
+    content = temp_workspace["include_conf_path"].read_text(encoding="utf-8")
+    section = _section(content, "finance")
+
+    assert "force user = root" in section
+    assert section.lower().count("force user") == 1
+
+
+def test_save_normalizes_existing_shares(linux_backend, temp_workspace):
+    include_conf = temp_workspace["include_conf_path"]
+    include_conf.write_text(
+        """
+[legacy]
+    path = /storage/legacy
+    veto files = /tmp/*
+
+[conflict]
+    path = /storage/conflict
+    Force  User = alice
+    create mask = 0644
+""",
+        encoding="utf-8",
+    )
+
+    assert linux_backend.save_share(
+        ShareConfig(name="finance", path="/storage/finance")
+    ).is_valid
+
+    content = include_conf.read_text(encoding="utf-8")
+    for name in ("legacy", "conflict", "finance"):
+        assert "force user = root" in _section(content, name)
+    assert "alice" not in content
+    assert "veto files = /tmp/*" in _section(content, "legacy")
+    assert "create mask = 0644" in _section(content, "conflict")
+
+
+def test_delete_normalizes_remaining_shares(linux_backend, temp_workspace):
+    include_conf = temp_workspace["include_conf_path"]
+    include_conf.write_text(
+        """
+[keep]
+    path = /storage/keep
+    force user = alice
+    create mask = 0644
+
+[drop]
+    path = /storage/drop
+""",
+        encoding="utf-8",
+    )
+
+    assert linux_backend.delete_share("drop") is True
+
+    content = include_conf.read_text(encoding="utf-8")
+    keep = _section(content, "keep")
+    assert "force user = root" in keep
+    assert keep.lower().count("force user") == 1
+    assert "alice" not in content
+    assert "create mask = 0644" in keep
+
+
 def test_get_share_is_case_insensitive(linux_backend):
-    # 1. Samba section names ignore case and surrounding whitespace
     assert linux_backend.get_share("PUBLIC") is not None
     assert linux_backend.get_share("PUBLIC").name == "public"
     assert linux_backend.get_share("  public  ").name == "public"
@@ -316,7 +432,6 @@ def test_get_share_is_case_insensitive(linux_backend):
 
 
 def test_delete_unknown_share_returns_false(linux_backend, backup_mgr):
-    # 1. Deleting a missing share must not rewrite the file or record history
     snapshot_count = len(backup_mgr.list_snapshots())
 
     assert linux_backend.delete_share("missing") is False
@@ -324,7 +439,6 @@ def test_delete_unknown_share_returns_false(linux_backend, backup_mgr):
 
 
 def test_reload_service_without_pid_file_returns_false(temp_workspace, backup_mgr):
-    # 1. A missing PID file means there is nothing to signal
     backend = LinuxHostSambaBackend(
         include_conf_path=temp_workspace["include_conf_path"],
         pid_file=temp_workspace["root"] / "missing.pid",
@@ -336,7 +450,6 @@ def test_reload_service_without_pid_file_returns_false(temp_workspace, backup_mg
 
 
 def test_reload_service_with_invalid_pid_returns_false(temp_workspace, backup_mgr):
-    # 1. A corrupt PID file is a reload failure, not an exception
     pid_file = temp_workspace["root"] / "broken.pid"
     pid_file.write_text("not-a-pid", encoding="utf-8")
     backend = LinuxHostSambaBackend(
@@ -347,3 +460,77 @@ def test_reload_service_with_invalid_pid_returns_false(temp_workspace, backup_mg
 
     assert backend.reload_service() is False
     assert backend.last_reloaded_at is None
+
+
+def test_save_messages_report_applied(linux_backend):
+    created = linux_backend.save_share(
+        ShareConfig(name="finance", path="/storage/finance")
+    )
+    updated = linux_backend.save_share(
+        ShareConfig(name="finance", path="/storage/finance", comment="Updated"),
+        original_name="finance",
+    )
+    renamed = linux_backend.save_share(
+        ShareConfig(name="finance_2026", path="/storage/finance"),
+        original_name="finance",
+    )
+
+    assert created.message == "Share 'finance' created and applied."
+    assert updated.message == "Share 'finance' updated and applied."
+    assert renamed.message == "Share 'finance' renamed to 'finance_2026' and applied."
+
+
+def test_reload_sends_sighup_and_records_time(
+    temp_workspace,
+    backup_mgr,
+    monkeypatch,
+):
+    fake_sighup = 111
+    received = []
+    monkeypatch.setattr(
+        "src.samba.linux_backend.signal.SIGHUP",
+        fake_sighup,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "src.samba.linux_backend.os.kill",
+        lambda pid, sig: received.append((pid, sig)),
+    )
+    backend = LinuxHostSambaBackend(
+        include_conf_path=temp_workspace["include_conf_path"],
+        pid_file=temp_workspace["pid_file"],
+        backup_manager=backup_mgr,
+    )
+
+    assert backend.reload_service() is True
+    assert received == [(int(temp_workspace["pid_file"].read_text().strip()), fake_sighup)]
+    assert backend.last_reloaded_at is not None
+
+
+def test_reload_permission_error_logs_guidance(
+    temp_workspace,
+    backup_mgr,
+    monkeypatch,
+    caplog,
+):
+    monkeypatch.setattr(
+        "src.samba.linux_backend.signal.SIGHUP",
+        111,
+        raising=False,
+    )
+
+    def denied(_pid, _sig):
+        raise PermissionError("operation not permitted")
+
+    monkeypatch.setattr("src.samba.linux_backend.os.kill", denied)
+    backend = LinuxHostSambaBackend(
+        include_conf_path=temp_workspace["include_conf_path"],
+        pid_file=temp_workspace["pid_file"],
+        backup_manager=backup_mgr,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="src.samba.linux_backend"):
+        assert backend.reload_service() is False
+
+    assert backend.last_reloaded_at is None
+    assert "root" in caplog.text

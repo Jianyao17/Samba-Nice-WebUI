@@ -30,6 +30,10 @@ def test_full_application_workflow(linux_backend, storage_mgr, backup_mgr, temp_
     val_result = linux_backend.save_share(new_share)
     assert val_result.is_valid is True
 
+    # Verify every managed share is written with forced root ownership
+    include_text = temp_workspace["include_conf_path"].read_text(encoding="utf-8")
+    assert include_text.lower().count("force user = root") == 2
+
     # 5. Verify share appears in active list
     shares = linux_backend.list_shares()
     share_names = [s.name for s in shares]

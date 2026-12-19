@@ -4,7 +4,7 @@ Fixture ini menjalankan daemon smbd asli di folder sementara, lalu mengarahkan
 LinuxHostSambaBackend ke konfigurasi tersebut. Test di-skip otomatis bila
 smbd/smbclient tidak tersedia (misalnya di Windows), sehingga `uv run pytest`
 tetap berjalan di mesin mana pun. Untuk hasil lengkap, jalankan lewat Docker
-(lihat Dockerfile.test).
+(lihat perintah build target `test` di README).
 """
 
 import os
@@ -122,7 +122,10 @@ def smb_client(samba_server) -> SambaClient:
 def samba_server():
     # 1. Lewati bila binary Samba tidak ada (mis. Windows atau host tanpa Samba)
     if shutil.which("smbd") is None or shutil.which("smbclient") is None:
-        pytest.skip("smbd/smbclient tidak tersedia; jalankan integration test lewat Dockerfile.test")
+        pytest.skip(
+            "smbd/smbclient tidak tersedia; jalankan integration test lewat "
+            "docker build --target test -t samba-nice-test . && docker run --rm samba-nice-test"
+        )
 
     # 2. Siapkan konfigurasi, storage, dan start smbd dalam mode daemon.
     #    Folder harus bisa ditelusuri user guest (nobody), jadi tidak memakai

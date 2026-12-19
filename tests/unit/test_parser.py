@@ -49,6 +49,7 @@ def test_serialize_and_parse_share():
     assert "guest ok = no" in serialized
     assert "valid users = alice, bob" in serialized
     assert "write list = alice" in serialized
+    assert "force user = root" in serialized
 
     # 3. Parse serialized string back into ShareConfig
     shares = parse_conf_content(serialized, filename="media.conf")
@@ -63,6 +64,43 @@ def test_serialize_and_parse_share():
     assert parsed.guest_ok is False
     assert parsed.valid_users == "alice, bob"
     assert parsed.write_list == "alice"
+
+
+def test_serialize_filters_conflicting_force_user_and_preserves_options():
+    share = ShareConfig(
+        name="media",
+        path="/storage/media",
+        extra_options={
+            "Force User": "alice",
+            "force  user": "bob",
+            "veto files": "/tmp/*",
+        },
+    )
+
+    serialized = serialize_share(share)
+
+    assert serialized.lower().count("force user") == 1
+    assert "force user = root" in serialized
+    assert "alice" not in serialized
+    assert "bob" not in serialized
+    assert "veto files = /tmp/*" in serialized
+
+
+def test_rewrite_replaces_existing_conflicting_force_user():
+    raw_conf = """
+    [media]
+        path = /storage/media
+        force user = alice
+        create mask = 0644
+    """
+
+    shares = parse_conf_content(raw_conf)
+    serialized = serialize_all_shares(shares)
+
+    assert serialized.lower().count("force user") == 1
+    assert "force user = root" in serialized
+    assert "alice" not in serialized
+    assert "create mask = 0644" in serialized
 
 
 def test_parse_comments_and_global_exclusion():

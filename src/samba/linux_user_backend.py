@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from src.core.models import SambaGroup, SambaUser, UserOperationResult
+from src.core.models import SambaGroup, SambaUser, ShareConfig, UserOperationResult
 from src.samba.backend import SambaBackend
 from src.samba.user_backend import SambaUserBackend
 
@@ -79,7 +79,7 @@ def split_share_principals(value: str) -> list[str]:
     return [token.lower() for token in re.split(r"[\s,]+", value or "") if token]
 
 
-def find_share_references(shares: list, principal: str) -> list[str]:
+def find_share_references(shares: list[ShareConfig], principal: str) -> list[str]:
     """
     Return the names of shares that reference a user or ``@group`` principal.
     """
@@ -98,8 +98,8 @@ class LinuxSambaUserBackend(SambaUserBackend):
     """
     Linux implementation of Samba user and group management.
 
-    All system mutations go through argument-list subprocess calls. Identity
-    files are injectable so unit tests never touch the real host database.
+    System mutations use argument-list subprocess calls. Identity files are
+    injectable so tests do not touch the host databases.
     """
 
     def __init__(
@@ -111,21 +111,14 @@ class LinuxSambaUserBackend(SambaUserBackend):
         samba_conf_path: Optional[Path] = None,
         nologin_shell: str = "/sbin/nologin",
     ):
-        # 1. Keep share state and reload behaviour pluggable
         self.samba_backend = samba_backend
         self.reload_callback = reload_callback or samba_backend.reload_service
 
-        # 2. Identity files are configurable for tests and containers
+        # Identity files are injectable for tests and containers.
         self.passwd_file = Path(passwd_file) if passwd_file else Path("/etc/passwd")
         self.group_file = Path(group_file) if group_file else Path("/etc/group")
-        self.samba_conf_path = (
-            Path(samba_conf_path) if samba_conf_path else None
-        )
+        self.samba_conf_path = Path(samba_conf_path) if samba_conf_path else None
         self.nologin_shell = nologin_shell
-
-    # ------------------------------------------------------------------
-    # Subprocess and identity file helpers
-    # ------------------------------------------------------------------
 
     def _run(
         self,
@@ -157,8 +150,9 @@ class LinuxSambaUserBackend(SambaUserBackend):
         """
         try:
             self.reload_callback()
-        except Exception:  # pragma: no cover - defensive process boundary
-            pass
+        except Exception:
+            # Reload failures must not hide a completed account change.
+            return
 
     def _pdbedit_args(self, *args: str) -> list[str]:
         """
@@ -244,7 +238,7 @@ class LinuxSambaUserBackend(SambaUserBackend):
         """
         Return Samba accounts mapped to their enabled state.
         """
-        # 1. Prefer verbose output so the disabled flag can be read
+        # Prefer verbose output so disabled accounts can be detected.
         returncode, stdout, _ = self._run(self._pdbedit_args("-L", "-v"))
         accounts: dict[str, bool] = {}
         if returncode == 0:
@@ -263,7 +257,7 @@ class LinuxSambaUserBackend(SambaUserBackend):
         if accounts:
             return accounts
 
-        # 2. Fall back to the plain listing when verbose output is unavailable
+        # Fall back to the plain listing for older Samba tools.
         returncode, stdout, _ = self._run(self._pdbedit_args("-L"))
         if returncode != 0:
             return accounts
@@ -274,6 +268,7 @@ class LinuxSambaUserBackend(SambaUserBackend):
             username = line.split(":", 1)[0].strip().lower()
             if username:
                 accounts[username] = True
+
         return accounts
 
     def _reject_referenced(self, principal: str, kind: str, name: str) -> Optional[str]:
@@ -300,10 +295,6 @@ class LinuxSambaUserBackend(SambaUserBackend):
             return detail
         return f"command exited with status {returncode}"
 
-    # ------------------------------------------------------------------
-    # User operations
-    # ------------------------------------------------------------------
-
     def list_users(self) -> list[SambaUser]:
         """
         List every Samba account with status and group memberships.
@@ -317,13 +308,13 @@ class LinuxSambaUserBackend(SambaUserBackend):
         group_by_gid = {group.gid: group.name for group in groups.values()}
         group_memberships: dict[str, set[str]] = {}
 
-        # 1. Explicit group members come from the group database
+        # Explicit group members come from the group database.
         for group in groups.values():
             for member in group.members:
                 if member in accounts:
                     group_memberships.setdefault(member, set()).add(group.name)
 
-        # 2. A user's primary group is recorded in passwd, not /etc/group
+        # A user's primary group is recorded in passwd, not /etc/group.
         for username in accounts:
             entry = passwd_entries.get(username)
             if entry is None:
@@ -352,7 +343,7 @@ class LinuxSambaUserBackend(SambaUserBackend):
         if not password:
             return UserOperationResult(success=False, message="Password is required.")
 
-        # 1. Refuse to collide with any pre-existing identity
+        # Reject collisions before creating anything.
         if clean_name in self._read_passwd():
             return UserOperationResult(
                 success=False,
@@ -364,7 +355,7 @@ class LinuxSambaUserBackend(SambaUserBackend):
                 message=f"User '{clean_name}' is already registered with Samba.",
             )
 
-        # 2. Create the Unix account and register the Samba password
+        # Create the Unix account, then register the Samba password.
         returncode, stdout, stderr = self._run(
             ["useradd", "-M", "-s", self.nologin_shell, clean_name]
         )
@@ -383,7 +374,7 @@ class LinuxSambaUserBackend(SambaUserBackend):
             password=password_input,
         )
         if returncode != 0:
-            # Roll back the Unix account so a failed creation leaves no partial state
+            # Roll back the Unix account so creation leaves no partial state.
             self._run(["userdel", clean_name])
             return UserOperationResult(
                 success=False,
@@ -454,9 +445,7 @@ class LinuxSambaUserBackend(SambaUserBackend):
             )
 
         flag = "-e" if enabled else "-d"
-        returncode, stdout, stderr = self._run(
-            self._smbpasswd_args(flag, clean_name)
-        )
+        returncode, stdout, stderr = self._run(self._smbpasswd_args(flag, clean_name))
         if returncode != 0:
             action = "enable" if enabled else "disable"
             return UserOperationResult(
@@ -480,12 +469,12 @@ class LinuxSambaUserBackend(SambaUserBackend):
         """
         clean_name = normalize_name(username)
 
-        # 1. Refuse delete when active shares still depend on the user
+        # Refuse deletion while active shares still reference the user.
         reference_error = self._reject_referenced(clean_name, "user", clean_name)
         if reference_error:
             return UserOperationResult(success=False, message=reference_error)
 
-        # 2. Only Samba-managed nologin accounts may be removed
+        # Only Samba-managed nologin accounts may be removed.
         if clean_name not in self._samba_accounts():
             return UserOperationResult(
                 success=False,
@@ -506,10 +495,8 @@ class LinuxSambaUserBackend(SambaUserBackend):
                 ),
             )
 
-        # 3. Remove the Samba record first, then the Unix account
-        returncode, stdout, stderr = self._run(
-            self._smbpasswd_args("-x", clean_name)
-        )
+        # Remove the Samba record first, then the Unix account.
+        returncode, stdout, stderr = self._run(self._smbpasswd_args("-x", clean_name))
         if returncode != 0:
             return UserOperationResult(
                 success=False,
@@ -536,17 +523,9 @@ class LinuxSambaUserBackend(SambaUserBackend):
             message=f"User '{clean_name}' deleted.",
         )
 
-    # ------------------------------------------------------------------
-    # Group operations
-    # ------------------------------------------------------------------
-
     def list_groups(self) -> list[SambaGroup]:
         """
-        List groups that can be used as Samba principals.
-
-        System groups (GID below 1000) are always hidden so distribution-managed
-        groups do not clutter the page. Groups with GID 1000 and above are shown,
-        including newly created ones that do not have members yet.
+        List user-visible groups (GID 1000+) and their members.
         """
         samba_users = set(self._samba_accounts())
         groups = self._read_groups()
@@ -614,7 +593,7 @@ class LinuxSambaUserBackend(SambaUserBackend):
         clean_name = normalize_name(username)
         clean_group = normalize_name(group)
 
-        # 1. Validate both sides and the managed-account rule
+        # Require a Samba-managed user and an existing group.
         if clean_name not in self._samba_accounts():
             return UserOperationResult(
                 success=False,
@@ -665,6 +644,7 @@ class LinuxSambaUserBackend(SambaUserBackend):
                 message=f"Group '{clean_group}' no longer exists.",
             )
 
+        # A primary group cannot be removed with gpasswd.
         passwd_entry = self._read_passwd().get(clean_name)
         if passwd_entry is not None and passwd_entry.gid == group_entry.gid:
             return UserOperationResult(
@@ -698,14 +678,12 @@ class LinuxSambaUserBackend(SambaUserBackend):
         """
         clean_name = normalize_name(name)
 
-        # 1. Refuse delete when active shares still grant the group
-        reference_error = self._reject_referenced(
-            f"@{clean_name}", "group", clean_name
-        )
+        # Refuse deletion while active shares still reference the group.
+        reference_error = self._reject_referenced(f"@{clean_name}", "group", clean_name)
         if reference_error:
             return UserOperationResult(success=False, message=reference_error)
 
-        # 2. Protect system groups and non-empty groups
+        # Protect system groups and non-empty groups.
         group_entry = self._read_groups().get(clean_name)
         if group_entry is None:
             return UserOperationResult(
@@ -721,7 +699,7 @@ class LinuxSambaUserBackend(SambaUserBackend):
                 ),
             )
 
-        # Include users whose primary group is this group, not just explicit members
+        # Include users whose primary GID points at this group.
         effective_members = set(group_entry.members)
         for username in self._samba_accounts():
             entry = self._read_passwd().get(username)
