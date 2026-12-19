@@ -23,13 +23,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Stage 2: shared runtime with Samba, account tools, supervisor, and WebUI.
 FROM python:3.12-slim-bookworm AS base
 
-RUN apt-get update \
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
     && apt-get install -y --no-install-recommends \
-        samba \
-        samba-common-bin \
-        passwd \
-        supervisor \
-    && rm -rf /var/lib/apt/lists/*
+        samba samba-common-bin \
+        passwd supervisor
 
 COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app
@@ -58,9 +59,10 @@ CMD ["/usr/bin/supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]
 # Stage 3: test image, built explicitly with --target test.
 FROM base AS test
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends smbclient procps \
-    && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
+    && apt-get install -y --no-install-recommends smbclient procps
 
 COPY --from=builder /bin/uv /bin/uv
 ENV UV_LINK_MODE=copy \
@@ -68,11 +70,12 @@ ENV UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT=/opt/venv
 
- COPY pyproject.toml uv.lock README.md ./
- COPY tests/ ./tests/
- COPY scripts/ ./scripts/
- RUN --mount=type=cache,target=/root/.cache/uv \
-     uv sync --locked --extra dev --no-editable
+COPY pyproject.toml uv.lock README.md ./
+COPY tests/ ./tests/
+COPY scripts/ ./scripts/
+RUN chmod +x ./scripts/container-init.sh ./scripts/docker-entrypoint.sh
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --extra dev --no-editable
 
 ENV PYTEST_ONLY=1
 CMD ["pytest", "-v"]
