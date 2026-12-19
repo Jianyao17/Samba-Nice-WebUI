@@ -1,3 +1,5 @@
+name: samba-nice-webui
+
 services:
   samba-webui:
     image: ghcr.io/jianyao17/samba-nice-webui:latest

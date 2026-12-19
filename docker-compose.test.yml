@@ -1,10 +1,13 @@
+name: samba-nice-test
+
 services:
   samba-webui:
+    image: samba-nice-test
     build:
       context: .
       dockerfile: Dockerfile
       target: test
-    container_name: test-samba-webui
+    container_name: samba-nice-test
     hostname: samba-nice-test
     restart: unless-stopped
     command: ["/usr/bin/supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]
@@ -14,10 +17,10 @@ services:
       - "1139:139"
     environment:
       - PYTEST_ONLY=0
+      - WEBUI_AUTO_RELOAD=true
       - WEBUI_ADMIN_USER=${WEBUI_ADMIN_USER:-admin}
       - WEBUI_ADMIN_PASSWORD=${WEBUI_ADMIN_PASSWORD:-adminpassword}
       - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY:-dev-secret-key-for-testing-only}
-      - WEBUI_AUTO_RELOAD=true
       - ALLOWED_STORAGE_ROOTS=/storage,/media
       - SAMBA_SMB_HOST=127.0.0.1
     volumes:
