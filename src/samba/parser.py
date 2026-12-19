@@ -154,6 +154,13 @@ def parse_conf_file(file_path: Path) -> list[ShareConfig]:
     return parse_conf_content(content, filename=file_path.name)
 
 
+def _is_force_user_option(key: str) -> bool:
+    """
+    Return whether a parameter key names the managed force-user option.
+    """
+    return " ".join(key.split()).casefold() == "force user"
+
+
 def serialize_share(share: ShareConfig) -> str:
     # 1. Validate sanitized section header name
     clean_name = sanitize_share_name(share.name)
@@ -175,9 +182,10 @@ def serialize_share(share: ShareConfig) -> str:
     if share.write_list.strip():
         lines.append(f"    write list = {share.write_list.strip()}")
 
-    # 4. Append custom extra options
+    # 4. Always force root ownership and preserve other custom options
+    lines.append("    force user = root")
     for key, value in sorted(share.extra_options.items()):
-        if value:
+        if value and not _is_force_user_option(key):
             lines.append(f"    {key} = {value}")
 
     lines.append("")

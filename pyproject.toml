@@ -31,3 +31,8 @@ packages = ["src"]
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
+markers = [
+    "unit: fast isolated unit tests",
+    "shell: bash script tests (Linux hosts and containers)",
+    "integration: real smbd and account tests (Docker test image only)",
+]

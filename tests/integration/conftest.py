@@ -4,7 +4,7 @@ Fixture ini menjalankan daemon smbd asli di folder sementara, lalu mengarahkan
 LinuxHostSambaBackend ke konfigurasi tersebut. Test di-skip otomatis bila
 smbd/smbclient tidak tersedia (misalnya di Windows), sehingga `uv run pytest`
 tetap berjalan di mesin mana pun. Untuk hasil lengkap, jalankan lewat Docker
-(lihat Dockerfile.test).
+(lihat perintah build target `test` di README).
 """
 
 import os
@@ -103,6 +103,25 @@ class SambaClient:
         result = self._smbclient(f"//127.0.0.1/{share}", "-c", f"put {local_file} {remote_name}")
         return result.returncode == 0
 
+    def auth_succeeds(self, share: str, username: str, password: str) -> bool:
+        """Return whether a user can list the given share with SMB authentication."""
+        result = subprocess.run(
+            [
+                "smbclient",
+                f"//127.0.0.1/{share}",
+                "-p",
+                str(self.port),
+                "-U",
+                f"{username}%{password}",
+                "-c",
+                "ls",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode == 0
+
     def wait_until(self, check, timeout: float = 10) -> bool:
         """Polling sampai kondisi terpenuhi; reload SIGHUP berjalan asinkron."""
         deadline = time.monotonic() + timeout
@@ -122,7 +141,10 @@ def smb_client(samba_server) -> SambaClient:
 def samba_server():
     # 1. Lewati bila binary Samba tidak ada (mis. Windows atau host tanpa Samba)
     if shutil.which("smbd") is None or shutil.which("smbclient") is None:
-        pytest.skip("smbd/smbclient tidak tersedia; jalankan integration test lewat Dockerfile.test")
+        pytest.skip(
+            "smbd/smbclient tidak tersedia; jalankan integration test lewat "
+            "docker build --target test -t samba-nice-test . && docker run --rm samba-nice-test"
+        )
 
     # 2. Siapkan konfigurasi, storage, dan start smbd dalam mode daemon.
     #    Folder harus bisa ditelusuri user guest (nobody), jadi tidak memakai

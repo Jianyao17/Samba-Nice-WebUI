@@ -48,7 +48,7 @@ run() {
 
 usage() {
     cat <<'EOF'
-Samba-Nice-WebUI Bare-Metal Installer
+Samba-Nice-WebUI Host Installer
 
 Usage: setup.sh [OPTIONS]
 

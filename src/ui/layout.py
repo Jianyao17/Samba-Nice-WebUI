@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from dataclasses import dataclass
 from nicegui import app, ui
 
 from src.core.models import ServerStatus
@@ -24,12 +25,47 @@ _NAV_ITEMS = [
     ("History", "/backups", "history", lambda t: "History" in t or "Backup" in t),
 ]
 
+_NAV_CONTAINER_CLASSES = (
+    "order-3 md:order-2 w-full md:w-auto h-11 sm:h-12 md:h-14 "
+    f"grid grid-cols-{len(_NAV_ITEMS)} md:flex md:items-stretch border-t border-slate-800 "
+    "md:border-t-0 p-0 m-0"
+)
+
 _TITLE_CLASSES = "text-2xl font-bold text-slate-800 dark:text-slate-100"
 _DESCRIPTION_CLASSES = "text-sm text-slate-500 min-w-0 sm:flex-1"
 _COUNT_CLASSES = (
     "grid place-items-center w-7 h-7 rounded-full bg-blue-600 text-white "
     "text-xs font-bold shadow-sm"
 )
+
+
+@dataclass(frozen=True)
+class HeaderStatus:
+    """
+    Header status badge content.
+    """
+
+    badge_color: str
+    mobile_text: str
+    desktop_text: str
+
+
+def build_header_status(backend: SambaBackend) -> HeaderStatus:
+    """
+    Build the header status badge from the Samba daemon status.
+    """
+    status: ServerStatus = backend.get_status()
+    if status.is_running:
+        return HeaderStatus(
+            badge_color="positive",
+            mobile_text="Running",
+            desktop_text=f"smbd: PID {status.pid}",
+        )
+    return HeaderStatus(
+        badge_color="negative",
+        mobile_text="Stopped",
+        desktop_text="smbd: stopped",
+    )
 
 
 def render_page_header(
@@ -69,7 +105,12 @@ def render_page_header(
 
 
 @contextmanager
-def page_layout(title: str, backend: SambaBackend, *, show_title: bool = True):
+def page_layout(
+    title: str,
+    backend: SambaBackend,
+    *,
+    show_title: bool = True,
+):
     # 1. Enforce user authentication
     if not is_authenticated():
         ui.navigate.to("/login")
@@ -98,15 +139,13 @@ def page_layout(title: str, backend: SambaBackend, *, show_title: bool = True):
         with ui.row().classes(
             "order-2 md:order-3 flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 h-12 sm:h-14 shrink-0 flex-nowrap"
         ):
-            status: ServerStatus = backend.get_status()
-            badge_color = "positive" if status.is_running else "negative"
-            mobile_text = "Running" if status.is_running else "Stopped"
-            desktop_text = f"smbd: PID {status.pid}" if status.is_running else "smbd: stopped"
-            with ui.badge(color=badge_color).props("rounded").classes(
+            header_status = build_header_status(backend)
+            badge = ui.badge(color=header_status.badge_color).props("rounded").classes(
                 "text-[11px] sm:text-xs font-mono px-2 sm:px-2.5 py-1 whitespace-nowrap"
-            ):
-                ui.label(mobile_text).classes("lt-sm leading-none")
-                ui.label(desktop_text).classes("gt-xs leading-none")
+            )
+            with badge:
+                ui.label(header_status.mobile_text).classes("lt-sm leading-none")
+                ui.label(header_status.desktop_text).classes("gt-xs leading-none")
 
             def trigger_reload():
                 success = backend.reload_service()
@@ -128,9 +167,7 @@ def page_layout(title: str, backend: SambaBackend, *, show_title: bool = True):
             ).classes("hover:bg-slate-800 transition-colors w-8 h-8 sm:w-9 sm:h-9").tooltip("Log Out")
 
         # Baris 2 (Mobile) / Tengah (Desktop): Tombol halaman sebaris dengan tinggi penuh & hover luas
-        with ui.element("nav").classes(
-            "order-3 md:order-2 w-full md:w-auto h-11 sm:h-12 md:h-14 grid grid-cols-5 md:flex md:items-stretch border-t border-slate-800 md:border-t-0 p-0 m-0"
-        ):
+        with ui.element("nav").classes(_NAV_CONTAINER_CLASSES):
             for label, path, icon, is_active_fn in _NAV_ITEMS:
                 active = is_active_fn(title)
                 btn_classes = (

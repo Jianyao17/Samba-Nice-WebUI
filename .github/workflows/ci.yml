@@ -8,7 +8,6 @@ on:
       - "scripts/**"
       - "packaging/**"
       - "Dockerfile"
-      - "Dockerfile.test"
       - "docker-compose*.yml"
       - "pyproject.toml"
       - "uv.lock"
@@ -21,7 +20,6 @@ on:
       - "scripts/**"
       - "packaging/**"
       - "Dockerfile"
-      - "Dockerfile.test"
       - "docker-compose*.yml"
       - "pyproject.toml"
       - "uv.lock"
@@ -45,20 +43,41 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --extra dev
 
-      - name: Run tests (test Samba nyata di-skip di luar Docker)
-        run: uv run pytest -v
+      - name: Run unit tests
+        run: uv run pytest -m unit -v
 
   samba-integration:
-    name: Samba integration (real smbd)
+    name: Samba integration in Docker
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
+      - uses: docker/setup-buildx-action@v3
+
       - name: Build test image
-        run: docker build -f Dockerfile.test -t samba-nice-test .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: test
+          tags: samba-nice-test
+          load: true
+          cache-from: type=gha,scope=samba-test
+          cache-to: type=gha,mode=max,scope=samba-test
 
       - name: Run integration tests against real smbd
-        run: docker run --rm samba-nice-test
+        run: docker run --rm samba-nice-test pytest -m integration -v
+
+      - name: Build production image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          tags: samba-nice-prod
+          load: true
+          cache-from: type=gha,scope=samba-prod
+          cache-to: type=gha,mode=max,scope=samba-prod
+
+      - name: Check production entrypoint and Samba config
+        run: docker run --rm samba-nice-prod testparm -s
 
   installer-checks:
     name: Installer & service unit checks
@@ -71,12 +90,19 @@ jobs:
           bash -n scripts/setup.sh
           bash -n scripts/build-bundle.sh
           bash -n scripts/tests/test-bundle.sh
+          bash -n scripts/container-init.sh
+          bash -n scripts/docker-entrypoint.sh
 
       - name: Run shellcheck
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
-          shellcheck scripts/setup.sh scripts/build-bundle.sh scripts/tests/test-bundle.sh
+          shellcheck \
+            scripts/setup.sh \
+            scripts/build-bundle.sh \
+            scripts/tests/test-bundle.sh \
+            scripts/container-init.sh \
+            scripts/docker-entrypoint.sh
 
       - name: Verify systemd service unit
         run: |
@@ -89,4 +115,4 @@ jobs:
       - name: Run shell tests
         run: |
           uv sync --locked --extra dev
-          uv run pytest tests/shell -v
+          uv run pytest -m shell -v

@@ -72,6 +72,9 @@ jobs:
           export VERSION
           bash scripts/build-bundle.sh
 
+      - name: Smoke test release bundle
+        run: bash scripts/tests/test-bundle.sh
+
       - name: Prepare release assets
         run: |
           cd dist

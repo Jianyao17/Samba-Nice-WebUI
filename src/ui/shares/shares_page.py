@@ -44,12 +44,26 @@ def _resolve_smb_host() -> str:
         return "localhost"
 
 
+def shares_page_description(include_name: str) -> str:
+    """
+    Build the shares page description.
+    """
+    return (
+        f"Configure and manage Samba shares stored in {include_name}. "
+        "Changes are validated and applied immediately."
+    )
+
+
 def create_shares_page(
     backend: SambaBackend,
     dir_manager: StorageDirectoryManager,
-    user_backend: SambaUserBackend | None = None,
+    user_backend: SambaUserBackend,
 ):
-    with page_layout("Share Configurations", backend, show_title=False) as authenticated:
+    with page_layout(
+        "Share Configurations",
+        backend,
+        show_title=False,
+    ) as authenticated:
         if not authenticated:
             return
 
@@ -61,14 +75,18 @@ def create_shares_page(
             # 2. Page header with live share count and the primary action
             count_label = render_page_header(
                 "Share Configurations",
-                f"Configure and manage Samba shares stored in "
-                f"{settings.samba_include_conf_path.name}. Changes are validated "
-                f"and applied immediately.",
+                shares_page_description(
+                    settings.samba_include_conf_path.name,
+                ),
                 count=True,
                 action_label="Add Share",
                 action_icon="add",
                 on_action=lambda: open_share_dialog(
-                    None, backend, dir_manager, refresh_shares, user_backend
+                    None,
+                    backend,
+                    dir_manager,
+                    refresh_shares,
+                    user_backend,
                 ),
             )
 
@@ -84,7 +102,11 @@ def create_shares_page(
                 if not shares:
                     render_empty_state(
                         lambda: open_share_dialog(
-                            None, backend, dir_manager, refresh_shares, user_backend
+                            None,
+                            backend,
+                            dir_manager,
+                            refresh_shares,
+                            user_backend,
                         )
                     )
                     return
@@ -101,10 +123,16 @@ def create_shares_page(
                         smb_uri,
                         unc_path,
                         on_edit=lambda selected: open_share_dialog(
-                            selected, backend, dir_manager, refresh_shares, user_backend
+                            selected,
+                            backend,
+                            dir_manager,
+                            refresh_shares,
+                            user_backend,
                         ),
                         on_delete=lambda selected: open_delete_dialog(
-                            selected, backend, refresh_shares
+                            selected,
+                            backend,
+                            refresh_shares,
                         ),
                     )
 
