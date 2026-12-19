@@ -38,7 +38,7 @@ Samba-Nice-WebUI lets you create, edit, and organize Samba shares from a clean b
 
 ## 🚀 Installation
 
-### Host Install
+### A. 🖥️ Host Install
 
 For Debian 12/13 or Ubuntu 22.04/24.04 (x86_64). The installer prepares the bundle, systemd service, Samba/account packages, and the managed include line; the host needs no Python, pip, or uv.
 
@@ -50,8 +50,11 @@ Unattended install:
 
 ```bash
 curl -fsSL https://jianyao17.github.io/Samba-Nice-WebUI/setup.sh \
-  | sudo bash -s -- --non-interactive --admin-user admin \
-      --admin-password "secret" --allowed-roots /mnt/data,/mnt/media
+  | sudo bash -s -- \
+      --non-interactive \
+      --admin-user admin \
+      --admin-password "secret" \
+      --allowed-roots /mnt/data,/mnt/media
 ```
 
 Common commands:
@@ -62,7 +65,7 @@ Common commands:
 
 Default storage root is `/mnt`; use `--allowed-roots` for a dedicated folder. Manage the service with `systemctl status samba-nice-webui` and view logs with `journalctl -u samba-nice-webui -f`. Do not expose port 8080 to the internet without a VPN or TLS proxy.
 
-### Docker
+### B. 🐳 Docker Compose
 
 All-in-one container. The host needs Docker Engine, the Compose plugin, and Linux host networking; stop any host `smbd` first because the container binds ports `445` and `139` directly.
 
@@ -71,6 +74,8 @@ sudo mkdir -p /srv/samba/{config,state,etc,data}
 ```
 
 ```yaml
+name: samba-nice-webui
+
 services:
   samba-webui:
     image: ghcr.io/jianyao17/samba-nice-webui:latest
@@ -83,9 +88,9 @@ services:
       - WEBUI_ADMIN_PASSWORD=change-me
       - WEBUI_SECRET_KEY=change-me-to-a-long-random-string
     volumes:
+      - /srv/samba/etc:/etc
       - /srv/samba/config:/etc/samba
       - /srv/samba/state:/var/lib/samba
-      - /srv/samba/etc:/etc
       - /srv/samba/data:/storage
 ```
 
@@ -108,13 +113,13 @@ On first start with an empty `/etc`, the container initializes it from `/opt/etc
 
 The container runs as root with host networking and no privileged mode or Docker socket. Change the default credentials before exposing it. Replace `latest` with a version tag such as `1.1.0` to pin a release.
 
-## Users & Groups
+## 👥 Users & Groups
 
 The **Users** page manages Samba accounts and Unix groups used in share access lists. It creates no-login Unix accounts, sets passwords, enables or disables users, and manages group memberships. Samba accounts come from `pdbedit -L`; users without a Samba password do not appear. Users or groups referenced by an active share cannot be deleted, and system accounts and groups (GID below 1000) are protected.
 
 Host and Docker provide the same features: the Host installer supplies the required packages, while the Docker container manages its own `/etc` and `/var/lib/samba` mounts. Saving or deleting a share reloads `smbd` with `SIGHUP`; the dashboard and header show daemon status and a manual reload button.
 
-## File Ownership
+## 🔒 File Ownership
 
 Every managed share is written with `force user = root`. Conflicting `force user` options are replaced and other extra options are preserved. Samba `valid users`, `write list`, and guest settings remain the authorization boundary. Files created through Samba are owned by root on the host; in a rootful container, container root maps to host root. Access lists control share access, and direct access on the host may require `sudo`.
 
@@ -137,8 +142,6 @@ Settings are read from environment variables or a `.env` file (see [`.env.exampl
 | `SAMBA_SMB_PORT` | `445` | SMB port shown in SMB addresses |
 | `ALLOWED_STORAGE_ROOTS` | `/storage` | Comma-separated folders the WebUI may browse or create in. Each root gets its own panel |
 
-> **Migration note:** `SAMBA_BACKEND` was removed. Existing `SAMBA_BACKEND=mock`
-> entries are ignored; run the Docker stack instead.
 
 ## 💻 Local Setup
 
@@ -162,7 +165,7 @@ To reset everything, run `docker compose -f docker-compose.test.yml down -v`.
 
 Running the app directly with `uv run python -m src.main` is supported only on Linux with the complete Samba and account toolset installed (for example `sudo apt install samba samba-common-bin passwd`). The process refuses to start if `smbd`, `testparm`, `smbpasswd`, `pdbedit`, `useradd`, `groupadd`, `usermod`, `gpasswd`, `userdel`, or `groupdel` is missing. On Windows and macOS, use the test stack above.
 
-### Building & Testing the Release Bundle
+### 📦 Building & Testing the Release Bundle
 
 ```bash
 bash scripts/build-bundle.sh
@@ -171,7 +174,7 @@ bash scripts/tests/test-bundle.sh
 
 Both commands run in an `ubuntu:22.04` Docker container. The bundle lands in `dist/samba-nice-webui-<version>-linux-x86_64.tar.gz`, using the exact git tag at `HEAD` (fallback: `pyproject.toml`); `pyproject.toml` and `uv.lock` are synced first.
 
-### Publishing a Release
+### 🚀 Publishing a Release
 
 Push a `v*` tag. CI tests the change, builds the bundle, creates the GitHub Release with exactly two assets (`samba-nice-webui-<version>-linux-x86_64.tar.gz` and `SHA256SUMS`), and then publishes `scripts/setup.sh` as `setup.sh` to GitHub Pages. The installer itself is never a release asset; it always resolves the latest release, so the public URL does not change between versions. Download both assets and run `sha256sum -c SHA256SUMS` to verify the archive before installing.
 
@@ -189,7 +192,7 @@ docker run --rm samba-nice-test
 docker build -t samba-nice-prod .
 ```
 
-## Security
+## 🔐 Security
 
 - Container runs as root with default capabilities, host networking, and default confinement; it needs no privileged mode, Docker socket, or host PID namespace.
 - Stop host Samba before starting the container; both bind ports `445` and `139`.
@@ -216,5 +219,5 @@ scripts/           # installer, container initialization/entrypoint, and tests
 tests/             # Unit, integration, and shell tests
 ```
 
-## License
+## 📄 License
 MIT License.
