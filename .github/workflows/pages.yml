@@ -40,7 +40,7 @@ jobs:
       - name: Run shell tests
         run: |
           uv sync --locked --extra dev
-          uv run pytest tests/shell -v
+          uv run pytest -m shell -v
 
   deploy:
     name: Publish installer to GitHub Pages

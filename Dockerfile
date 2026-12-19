@@ -77,7 +77,8 @@ RUN chmod +x ./scripts/container-init.sh ./scripts/docker-entrypoint.sh
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --extra dev --no-editable
 
-ENV PYTEST_ONLY=1
+ENV PYTEST_ONLY=1 \
+    SAMBA_NICE_INTEGRATION=1
 CMD ["pytest", "-v"]
 
 # Stage 4: production image (default target).
